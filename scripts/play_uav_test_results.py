@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+from playback_metadata import flight_status, raw_lidar_from_reference
 from PIL import Image
 from vispy import use
 
@@ -77,11 +78,11 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="播放 UAVDataset test 的 GT、BEVFusion 预测结果，或二者叠加。"
     )
-    parser.add_argument("--scene", required=True, help="原始 CARLA UAV 场景目录，例如 dataset\\Town07_Opt")
+    parser.add_argument("--scene", required=True, help="原始录制 run 目录，例如 dataset_v3/Town07_Opt_clear/run_0001，也支持旧版场景目录")
     parser.add_argument(
         "--pred-dir",
         required=True,
-        help="WSL2 中 tools/test_uav_predictions.py 生成并复制到 Windows 的结果目录",
+        help="BEVFusion 导出的预测结果目录，须包含 manifest.json",
     )
     parser.add_argument(
         "--mode", choices=("gt", "pred", "both"), default="both",
@@ -579,6 +580,7 @@ class FrameData:
     pred: dict
     inference_ms: float
     reference_height_m: float
+    flight_status: str
 
 
 def load_frame_data(frame, args, color_lut, K, T_camera_cv_from_lidar, altitude_m):
@@ -587,6 +589,10 @@ def load_frame_data(frame, args, color_lut, K, T_camera_cv_from_lidar, altitude_
     label = load_json(frame["label"])
     prediction = load_json(frame["prediction"])
     pose = load_json(frame["pose"])
+    if prediction.get("raw_lidar_from_reference") is None and "base_yaw_deg" in pose:
+        prediction["raw_lidar_from_reference"] = raw_lidar_from_reference(
+            pose, prediction.get("reference_offset_m")
+        )
     height_m = reference_height_m(pose, altitude_m)
 
     original_count = len(cloud)
@@ -622,6 +628,7 @@ def load_frame_data(frame, args, color_lut, K, T_camera_cv_from_lidar, altitude_
         gt=gt, pred=pred,
         inference_ms=float(prediction.get("inference_ms", float("nan"))),
         reference_height_m=float(height_m),
+        flight_status=flight_status(pose),
     )
 
 
@@ -820,6 +827,7 @@ class UAVResultPlayer(QMainWindow):
                 self.current_index+1, len(self.frames), state, self.args.fps, self.actual_fps,
                 self.last_fetch_ms, self.last_submit_ms, "ON" if self.show_gt else "OFF", "ON" if self.show_pred else "OFF"
             )
+            + "\n" + self.current_data.flight_status
         )
 
     def update_frame_visuals(self, data, reset_rgb=False):

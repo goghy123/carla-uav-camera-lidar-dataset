@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+from playback_metadata import flight_status
 from PIL import Image
 from vispy import use
 
@@ -72,7 +73,7 @@ def parse_args():
         "--scene",
         type=str,
         required=True,
-        help="Dataset scene path.",
+        help="Recorded run path, e.g. dataset_v3/Town05_Opt_clear/run_0001 (legacy scene paths also supported).",
     )
 
     parser.add_argument(
@@ -1690,9 +1691,7 @@ class FrameData:
 
     stats: dict
 
-    altitude_above_road_m: float | None
-    is_hovering: bool
-    motion_time_s: float | None
+    flight_status: str
 
 
 def load_frame_data(
@@ -1835,9 +1834,7 @@ def load_frame_data(
         text=text,
         text_pos=text_pos,
         stats=stats,
-        altitude_above_road_m=pose.get("altitude_above_road_m"),
-        is_hovering=bool(pose.get("is_hovering", False)),
-        motion_time_s=pose.get("motion_time_s"),
+        flight_status=flight_status(pose),
     )
 
 
@@ -2905,12 +2902,6 @@ class DatasetPlayerWindow(
         else:
             state = "PLAYING"
 
-        altitude_text = (
-            f" | altitude {self.current_data.altitude_above_road_m:.1f}m"
-            if self.current_data.altitude_above_road_m is not None
-            else ""
-        )
-
         self.status_label.text = (
             f"{self.current_index + 1}/"
             f"{len(self.frames)}"
@@ -2921,10 +2912,9 @@ class DatasetPlayerWindow(
             f" | submit {self.last_submit_ms:.2f} ms"
             f" | minPts {self.args.min_lidar_points}"
             f" | range ±{self.args.range:.0f}m"
-            f" | flight={'HOVER' if self.current_data.is_hovering else 'MOVE'}"
-            f"{altitude_text}"
             f" | B 2D | C RGB-3D | L LiDAR-3D"
             f" | P point-color | F frustum | T text"
+            f"\n{self.current_data.flight_status}"
         )
 
     def update_frame_visuals(
