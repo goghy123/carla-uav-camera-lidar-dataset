@@ -72,8 +72,8 @@ uav:
   # UAV 相对 planned_path 道路原始 z 做平滑余弦高度变化。
   # 周期只累计实际前进时间；悬停期间高度相位冻结。
   altitude:
-    min_above_road_m: 20.0
-    max_above_road_m: 50.0
+    min_above_road_m: 34.0
+    max_above_road_m: 36.0
     cycle_motion_seconds: 80.0
 
   # 主巡航累计 30 s 后停车、净悬停 3 s、恢复；扰动计划在悬停时继续执行。
