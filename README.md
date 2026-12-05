@@ -187,7 +187,7 @@ python scripts/collect_uavdataset.py `
 - `weather`：`clear`、`overcast`、`night`、`dawn` 或 `rain`；单路线入口不传时使用配置中的预设。
 - `run-id`：录制编号，默认 `run_0001`；修改路线后显式指定 `run_0002` 等新编号。
 - `disturbance` / `no-disturbance`：开启或关闭姿态扰动，两者互斥。
-- `output-root`：输出根目录，默认 `dataset_v3`；相对路径以项目根目录为基准。
+- `output-root`：输出根目录，默认 `dataset`；相对路径以项目根目录为基准。
 - `num-frames`：指定正整数录制帧数；`-1` 表示录制到路线终点，默认沿用配置。
 - `plan-only`：只保存计划与配置，不连接 CARLA；仍需安装 CARLA Python 客户端及采集依赖。应使用独立预览目录，避免阻止随后向同一 run 正式录制。
 

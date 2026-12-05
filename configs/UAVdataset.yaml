@@ -52,7 +52,7 @@ traffic:
 ########################## UAV 设置：定义飞行参数和当前录制路线 ################################
 
 uav:
-  # 旧版兼容的名义速度；v3 实际速度由 speed_profile 与 hover 控制。
+  # 旧版兼容的名义速度；实际速度由 speed_profile 与 hover 控制。
   speed_mps: 8.0
   speed_profile:
     low_mps: 4.0
@@ -241,8 +241,8 @@ annotations:
 ########################## 输出：说明数据集目录和生成文件 ################################
 
 output:
-  # v3: <root>/<route.map>_<weather>/<run_id>/；CLI --output-root 可覆盖。
-  root: dataset_v3
+  #  <root>/<route.map>_<weather>/<run_id>/；CLI --output-root 可覆盖。
+  root: dataset
 
   save_rgb: true
   save_lidar: true

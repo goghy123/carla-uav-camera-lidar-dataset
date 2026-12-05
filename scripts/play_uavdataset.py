@@ -73,7 +73,7 @@ def parse_args():
         "--scene",
         type=str,
         required=True,
-        help="Recorded run path, e.g. dataset_v3/Town05_Opt_clear/run_0001 (legacy scene paths also supported).",
+        help="Recorded run path, e.g. dataset/Town05_Opt_clear/run_0001 (legacy scene paths also supported).",
     )
 
     parser.add_argument(

@@ -823,7 +823,7 @@ def print_recording_plan(
 ):
     print()
     print("=" * 64)
-    print("UAV DATASET V3.4 RECORDING PLAN")
+    print("UAV DATASET RECORDING PLAN")
     print("=" * 64)
 
     print(f"Route name             : {route.name}")

@@ -10,6 +10,3 @@ opencv-python
 # VisPy + Qt6 playback windows
 vispy
 PyQt6
-
-# Optional utility: scripts/bin_check.py
-mayavi

@@ -8,7 +8,7 @@ WEATHERS = ("clear", "overcast", "night", "dawn", "rain")
 
 
 def parse_args(argv=None, batch=False):
-    parser = argparse.ArgumentParser(description="Record synchronized UAV dataset v3")
+    parser = argparse.ArgumentParser(description="Record synchronized UAV dataset")
     parser.add_argument("--output-root", help="Absolute path or path relative to project root")
     parser.add_argument("--run-id", default="run_0001", help="Route version, e.g. run_0002")
     parser.add_argument("--weather", choices=(*WEATHERS, "all") if batch else WEATHERS,

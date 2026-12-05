@@ -78,7 +78,7 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="播放 UAVDataset test 的 GT、BEVFusion 预测结果，或二者叠加。"
     )
-    parser.add_argument("--scene", required=True, help="原始录制 run 目录，例如 dataset_v3/Town07_Opt_clear/run_0001，也支持旧版场景目录")
+    parser.add_argument("--scene", required=True, help="原始录制 run 目录，例如 dataset/Town07_Opt_clear/run_0001，也支持旧版场景目录")
     parser.add_argument(
         "--pred-dir",
         required=True,
