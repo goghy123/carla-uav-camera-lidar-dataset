@@ -5,23 +5,24 @@
 |![demo](assets/demo3.gif)|![demo](assets/demo4.gif)|
 
 ## 简介
-这是一个基于 [CARLA](https://carla.org/) (v0.9.16) 的无人机视角多传感器数据集录制与回放工具。项目让 UAV 沿 CARLA 道路规划路线飞行，支持多种天气与光照、平滑变速、变高度、周期悬停，以及可开关的横滚、俯仰和航向扰动，同步采集 RGB 图像、LiDAR 点云、位姿和目标标注，用于无人机视角下的 3D 检测、点云可视化和模型结果检查。
 
-开发者可以使用路线编辑器配置飞行路线，使用采集器生成场景数据，使用播放器检查 RGB、LiDAR 和标注，并将检测模型的预测结果与真实标注叠加查看。
+这是一个基于 CarlaAir v0.1.7 的无人机道路巡检数据集录制与回放工具。AirSim SimpleFlight 控制无人机沿道路飞行，CARLA 同步采集下视 RGB、实例分割、固态 LiDAR、机身位姿和车辆标注。项目支持路线编辑、数据集回放，以及检测模型预测结果与真实标注的叠加检查。
 
 ## 项目概览
 
 ### 主要功能
 
 - 在 CARLA 中编辑并保存 UAV 路线。
-- 支持晴天、阴天、夜间、清晨和雨天五种环境，可一键录制全部路线与环境组合。
-- 支持低速、加速、高速、减速四阶段循环，以及平滑停车、悬停和恢复。
-- 支持相对道路高度的平滑变化，高度范围与变化周期可在配置中调整。
-- 支持预先生成、逐帧执行的姿态扰动计划，可通过命令行开启或关闭横滚、俯仰和航向扰动。
+- 支持晴天、阴天、夜间、清晨和雨天，同一路线可按相同交通种子录制昼夜航次。
+- 直线目标地速默认 10 m/s，弯道按曲率减速，在观察点停稳后净悬停 10 s。
+- 相对指定路面在 30 m、60 m 两档间平滑切换，巡航段注入持续 20 s、峰值 0.50 m 的高度偏移。
+
 - 按统一采集频率（默认 10 Hz）同步保存 RGB、128 线 LiDAR、UAV 位姿和 2D/3D 标注。
 - 按「地图＋环境／run」组织完整录制，并通过索引划分为 20 s 短片段。
 - 数据集回放：左侧显示 RGB，右侧显示可旋转的 LiDAR 点云、相机视锥和标注框，同时显示运动状态、速度、高度和姿态扰动。
 - 回放 ground truth 与外部检测模型预测结果，支持 `gt`、`pred` 和 `both` 三种模式。
+
+> 还没统计！
 
 ### 数据集规模
 
@@ -61,22 +62,22 @@
 
 数据按照 `<output.root>/<地图名>_<环境名>/<run_id>/` 存放，默认根目录为 `dataset`。环境名使用 `clear`（晴天）、`overcast`（阴天）、`night`（夜间）、`dawn`（清晨）和 `rain`（雨天）。
 
-每个 run 是一条完整路线的连续录制。同一路线在不同环境下使用相同 run 编号；以后新增或修改路线时，使用新的编号。RGB、LiDAR、位姿和标注使用相同的六位帧编号一一对应。
+每个 run 对应一次连续录制。同一路线在不同环境下使用相同 run 编号；以后新增或修改路线时，使用新的编号。RGB、LiDAR、位姿和标注使用相同的六位帧编号一一对应。
 
 ```text
 dataset/
-├─ Town05_Opt_clear/
+├─ Town10HD_clear/
 │  └─ run_0001/
 │     ├─ metadata.json
 │     ├─ calibration.json
 │     ├─ route.yaml
 │     ├─ config.yaml
 │     ├─ motion_plan.json
-│     ├─ attitude_schedule.json
 │     ├─ scenes.json
 │     ├─ rgb/
 │     │  ├─ 000000.png
 │     │  └─ ...
+│     ├─ instance/
 │     ├─ lidar/
 │     │  ├─ 000000.bin
 │     │  └─ ...
@@ -86,10 +87,10 @@ dataset/
 │     └─ labels/
 │        ├─ 000000.json
 │        └─ ...
-├─ Town05_Opt_overcast/
-├─ Town05_Opt_night/
-├─ Town05_Opt_dawn/
-├─ Town05_Opt_rain/
+├─ Town10HD_overcast/
+├─ Town10HD_night/
+├─ Town10HD_dawn/
+├─ Town10HD_rain/
 └─ ...
 ```
 
@@ -97,49 +98,42 @@ dataset/
 
 - `rgb/*.png`：同步的 UAV RGB 图像。
 - `lidar/*.bin`：同步 LiDAR 点云，以 `float32` 保存，每个点包含 `[x, y, z, intensity]`。
-- `pose/*.json`：逐帧位姿、运动阶段、实际调度速度、高度、扰动角度和所属片段等信息。
+- `pose/*.json`：逐帧机身位姿、AirSim 时间戳与四元数、实际速度、任务高度、注入偏移及运动阶段。
 - `labels/*.json`：目标类别、可见性、LiDAR 点数及 2D/3D 边界框。
 - `calibration.json`：相机内参、相机与 LiDAR 的固定相对外参及坐标系定义。
-- `metadata.json`：本次录制的身份、实际天气、运动和扰动设置等信息；成功完成后 `recording_complete` 为 `true`。
+- `metadata.json`：本次录制的身份、实际天气、交通数量、时钟和降落状态。写盘完成后 `recording_complete` 为 `true`。
 - `route.yaml`、`config.yaml`：本次录制实际使用的路线与配置副本。
 - `motion_plan.json`：预先生成的逐帧速度、路程、悬停和运动时间计划。
-- `attitude_schedule.json`：姿态扰动事件及逐帧角度计划。
+- `instance/*.png`：与 RGB 对齐的实例分割图。
 - `scenes.json`：20 s、不重叠短片段的帧范围与条件统计；不足 20 s 的尾段保留。
 
 ## 安装部署
 
-推荐使用 conda 管理 Python 依赖。使用以下指令创建名为`carla`的`conda`虚拟环境并激活:
+将 Windows 版 CarlaAir v0.1.7 解压到项目同级目录，从项目根目录执行以下命令，安装发行包配套的 CARLA 客户端、AirSim 及回放依赖。
 
 ```powershell
-conda create -n carla python=3.10
-conda activate carla
-```
-
-安装环境依赖：
-
-```powershell
-pip install -r requirements.txt
+Push-Location ..\CarlaAir-v0.1.7-Windows11-x86_64
+.\SetupEnv.bat
+Pop-Location
+conda activate carlaair
+python -m pip install -r requirements.txt
 ```
 
 ## 使用方法
 
-> 在进行路线编辑和数据集录制时一定要确保 CARLA 服务端处于**启动**状态！
-
 ### 前期准备
 
-使用以下指令激活虚拟环境：
+在一个终端启动待录制的地图，交通由采集器统一生成。
 
 ```powershell
-conda activate carla
+..\CarlaAir-v0.1.7-Windows11-x86_64\StartCarlaAir.bat Town10HD --no-traffic
 ```
 
-设置采集与录制信息
+在另一个终端激活 `carlaair` 环境。录制参数集中在 `configs/UAVdataset.yaml`，路线文件保存在 `configs/routes/`。
 
-- `configs/UAVdataset.yaml`：设置录制频率、帧数、交通数量、速度循环、高度曲线、悬停、天气、姿态扰动、相机/LiDAR 参数和标注选项。
-
-- `configs/routes`：保存不同地图对应的路线 YAML；单条路线可以通过 `uav.route_file` 或命令行 `--route-file` 指定。
-
-> 默认输出到 `dataset/<地图名>_<环境名>/<run_id>/`。可通过 `--output-root` 指定输出根目录，路径含空格时使用引号。目标 run 非空时采集器会拒绝启动，避免混写已有数据。命令行指定的参数优先于配置文件。
+- `carlaair.cruise_speed_mps` 设置直线目标地速，`uav.route_file` 选择默认路线。
+- `traffic.num_vehicles` 设置全图请求生成的车辆数，默认 500。`traffic.bus_spawn_weight` 调整巴士蓝图的抽样权重，实际生成数量见航次元数据。交通热身默认 60 个仿真秒。
+- `simulation.disabled_environment_objects` 按地图配置静态实例的整数 ID 和名称。采集器在热身前禁用对应对象，录制时跳过其标注，清理时重新启用。
 
 ### 采集路线编辑
 
@@ -170,58 +164,44 @@ python scripts/route_editor.py
 
 #### 录制单张地图
 
-以 `Town05_Opt` 的晴天完整路线为例，在项目根目录执行：
+以 Town10HD 晴天全程为例，在项目根目录执行：
 
 ```powershell
-python scripts/collect_uavdataset.py `
-    --route-file routes/Town05_Opt.yaml `
-    --weather clear `
-    --run-id run_0001 `
-    --disturbance `
-    --output-root dataset
+conda activate carlaair
+python scripts/collect_uavdataset.py --route-file routes/Town10HD_Opt.yaml --weather clear --run-id run_0001
 ```
 
-主要采集参数如下：
+默认写入 `dataset/Town10HD_clear/run_0001/`。等终端显示 `Cleanup complete.` 后重新启动同一地图，把 `--weather clear` 改为 `--weather night` 即可录制夜间航次。
 
-- `route-file`：路线 YAML，绝对路径或相对于 `configs/` 的路径；不传时使用配置中的路线。
-- `weather`：`clear`、`overcast`、`night`、`dawn` 或 `rain`；单路线入口不传时使用配置中的预设。
-- `run-id`：录制编号，默认 `run_0001`；修改路线后显式指定 `run_0002` 等新编号。
-- `disturbance` / `no-disturbance`：开启或关闭姿态扰动，两者互斥。
-- `output-root`：输出根目录，默认 `dataset`；相对路径以项目根目录为基准。
-- `num-frames`：指定正整数录制帧数；`-1` 表示录制到路线终点，默认沿用配置。
-- `plan-only`：只保存计划与配置，不连接 CARLA；仍需安装 CARLA Python 客户端及采集依赖。应使用独立预览目录，避免阻止随后向同一 run 正式录制。
+- `--num-frames` 指定录制帧数，默认 `-1` 录到路线终点。
+- `--cruise-speed-mps` 临时覆盖直线目标地速。
+- `--plan-only` 只生成路线计划和配置快照，可配合 `--output-root previews` 预览。
 
-在录制期间：
-
-- 动态交通中的 Bus 蓝图抽样权重默认为 `1.5`，相对其他蓝图提高 50% 的期望抽样概率；车辆总数不变，实际生成数量受地图出生点和生成失败影响。
-
-- 采集器会自动加载路线地图，并按配置等待交通热身，默认 60 s。默认以 4 m/s 低匀速、平滑加速、12 m/s 高匀速、平滑减速四个阶段循环，每阶段 20 s。主巡航每累计 30 s，进行 3 s 平滑停车、3 s 净悬停和 3 s 平滑恢复；这三段期间暂停主速度循环和下一次悬停计时。
-
-- 高度按累计实际前进时间做余弦变化，默认相对道路 34-36 m、周期 80 s；停车和恢复中的移动计入高度相位，净悬停期间冻结。实际录制参数以各 run 保存的配置与标定为准。
-
-- 开启扰动时，按预先生成的事件计划执行横滚、俯仰和航向变化。默认空闲时间格每秒以 5% 概率触发，持续 3–6 s，事件结束后至少间隔 2 s；横滚/俯仰上限 ±2°、航向上限 ±3°，事件外扰动为零。相机与 LiDAR 共同晃动，相对外参保持固定，悬停时仍可执行姿态事件。
-
-> 若要姿态扰动，使用以下指令：
-
-#### 录制全部路线
-
-保持 CARLA 服务端持续运行，在项目根目录执行：
+完整航次可用以下命令验收。检查 `data_valid`、`full_route_flight_passed`、`endpoint_settled` 均为 `True`，并确认 `landing` 为 `landed`。
 
 ```powershell
-python scripts/collect_all_routes.py `
-    --weather all `
-    --run-id run_0001 `
-    --disturbance `
-    --output-root dataset
+$scene = 'dataset/Town10HD_clear/run_0001'
+$r = python scripts/inspect_carlaair_run.py --scene $scene | Out-String | ConvertFrom-Json
+$r | Select-Object samples, data_valid, full_route_flight_passed, endpoint_settled, landing
+```
+
+#### 批量录制
+
+> 请确定成功安装官方提供的地图拓展包！
+
+使用以下命令录制指定地图的五种环境,省略 `--route-file` 会遍历全部路线。
+
+```powershell
+python scripts/collect_all_routes.py --route-file routes/Town10HD_Opt.yaml --weather all --run-id run_0001
 ```
 
 ### 数据集回放
 
-以 `Town05_Opt_clear` 晴天完整路线 `run_0001` 为例，使用以下指令运行回放数据集脚本指定地图的指定run编号：：
+以 Town10HD 晴天航次为例，在项目根目录执行：
 
 ```powershell
 python scripts/play_uavdataset.py `
-    --scene dataset\Town05_Opt_clear\run_0001 `
+    --scene dataset\Town10HD_clear\run_0001 `
     --fps 10 `
     --range 80 `
     --max-points 0 `
@@ -233,7 +213,7 @@ python scripts/play_uavdataset.py `
 
 - 回放窗口左侧为同步的 **RGB 图像视图**，显示 2D 框、投影后的 3D 框及目标信息。右侧为 **LiDAR 三维点云视图**，显示点云、3D 框和相机视锥，可用鼠标旋转与缩放。点云默认使用同步 RGB 图像着色。
 
-- 窗口底部显示 run、天气、短片段编号、速度、相对道路高度及姿态扰动角度。`CRUISE`、`BRAKE`、`HOVER`、`RECOVER` 和 `FINISHED` 对应主巡航、停车、悬停、恢复和到达终点。`ACTIVE` 表示处于扰动事件中，`IDLE` 表示处于事件外。
+- 窗口底部显示录制编号、天气、片段、地速、任务高度、实际飞行阶段和高度偏移状态。
 
 窗口主要运行参数如下：
 

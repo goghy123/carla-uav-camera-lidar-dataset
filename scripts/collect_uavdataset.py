@@ -1,6 +1,7 @@
 import carla
 
 import json
+import hashlib
 import math
 import queue
 import random
@@ -12,12 +13,8 @@ from pathlib import Path
 import numpy as np
 from ruamel.yaml import YAML
 
-from uav_motion import (
-    build_motion_plan,
-    build_attitude_schedule,
-    scene_index,
-    altitude_above_road_at_distance,
-)
+from inspection_flight import build_inspection_plan
+from uav_motion import scene_index
 from recording_options import parse_args, run_directory
 
 try:
@@ -125,7 +122,7 @@ def validate_route_schema(route_root, route_path):
     return route
 
 
-def load_config(route_file_override=None):
+def load_config(route_file_override=None, cruise_override=None):
     config = load_yaml(CONFIG_PATH)
 
     route_file = route_file_override or config["uav"]["route_file"]
@@ -139,8 +136,17 @@ def load_config(route_file_override=None):
     route_config = load_yaml(route_path)
     route = validate_route_schema(route_config, route_path)
 
+    config["uav"]["route_file"] = str(route_file)
     config["uav"]["route"] = route
     config["uav"]["route_source"] = str(route_path)
+    launch_map = route["map"].removesuffix("_Opt")
+    cruise = config["carlaair"]["cruise_speed_mps"] if cruise_override is None else cruise_override
+    if not math.isfinite(cruise) or not 0 < cruise <= config["carlaair"]["max_speed_mps"]:
+        raise ValueError("Inspection cruise speed must fit the configured flight command limit")
+    config["simulation"]["map"] = launch_map
+    config["uav"]["world_map"] = launch_map
+    config["uav"]["speed_mps"] = cruise
+    config["carlaair"]["cruise_speed_mps"] = cruise
 
     print("\nRoute configuration:")
     print("  file :", route_path)
@@ -443,7 +449,7 @@ def camera_intrinsic(width, height, fov):
 
 ########################## 传感器队列：按帧号配对相机与 LiDAR 数据 ################################
 
-def get_frame(sensor_queue, target_frame, name, timeout=10.0):
+def get_frame(sensor_queue, target_frame, name, timeout=10.0, strict=False):
     deadline = time.monotonic() + timeout
 
     while True:
@@ -462,6 +468,8 @@ def get_frame(sensor_queue, target_frame, name, timeout=10.0):
             ) from exc
 
         if data.frame < target_frame:
+            if strict:
+                raise RuntimeError(f"{name}: duplicate or late frame {data.frame}, expected {target_frame}")
             continue
 
         if data.frame == target_frame:
@@ -490,40 +498,10 @@ class UAVRoute:
             raise ValueError("UAV speed must be > 0")
 
         self.distance_per_frame = self.speed / self.fps
-
         route = uav_config["route"]
 
         self.name = str(route["name"])
-        self.map_name = str(route["map"])
-
-        altitude_config = uav_config["altitude"]
-        self.altitude_min_m = float(
-            altitude_config["min_above_road_m"]
-        )
-        self.altitude_max_m = float(
-            altitude_config["max_above_road_m"]
-        )
-        self.altitude_cycle_motion_seconds = float(
-            altitude_config["cycle_motion_seconds"]
-        )
-
-        hover_config = uav_config["hover"]
-        self.hover_after_motion_seconds = float(
-            hover_config["after_motion_seconds"]
-        )
-        self.hover_duration_seconds = float(
-            hover_config["duration_seconds"]
-        )
-        self.move_frames = max(
-            1,
-            int(round(self.hover_after_motion_seconds * self.fps)),
-        )
-        self.hover_frames = max(
-            0,
-            int(round(self.hover_duration_seconds * self.fps)),
-        )
-        self.actual_hover_after_motion_seconds = self.move_frames / self.fps
-        self.actual_hover_duration_seconds = self.hover_frames / self.fps
+        self.map_name = str(uav_config.get("world_map", route["map"]))
 
         self.heading_lookahead_m = float(
             uav_config["heading_lookahead_m"]
@@ -634,13 +612,7 @@ class UAVRoute:
                 "scripts/route_editor.py and inspect the route."
             )
 
-        self.motion_plan = build_motion_plan(
-            self.total_length, self.fps, uav_config["speed_profile"], hover_config,
-            int(uav_config.get("plan_num_frames", -1)),
-        )
-        self.attitude_schedule = build_attitude_schedule(
-            len(self.motion_plan), self.fps, uav_config["disturbance"]
-        )
+        self.motion_plan, self.inspection = build_inspection_plan(self, self.speed)
 
     @staticmethod
     def _map_short_name(world_map):
@@ -685,10 +657,8 @@ class UAVRoute:
         return self.motion_plan[frame_index]["hover_index"]
 
     def altitude_at_frame(self, frame_index):
-        return altitude_above_road_at_distance(
-            self.motion_time_at_frame(frame_index), 1.0, self.altitude_min_m,
-            self.altitude_max_m, self.altitude_cycle_motion_seconds,
-        )
+        row = self.motion_plan[frame_index]
+        return row["task_height_m"] + row["injected_dz_m"]
 
     def is_finished(self, frame_index):
         return (
@@ -729,71 +699,14 @@ class UAVRoute:
 
         return start + ratio * (end - start)
 
-    def yaw_at_distance(self, distance):
-        distance = float(
-            np.clip(distance, 0.0, self.total_length)
-        )
-
-        forward_distance = min(
-            distance + self.heading_lookahead_m,
-            self.total_length,
-        )
-
-        if forward_distance - distance > 1e-6:
-            start = self.road_point_at_distance(distance)
-            end = self.road_point_at_distance(forward_distance)
-        else:
-            # At the endpoint there is no forward sample. Use a short incoming
-            # chord (no longer than one dataset movement step) so the last frame
-            # keeps the local arrival heading instead of jumping back to a much
-            # longer backward-lookahead direction.
-            backward_span = min(
-                self.heading_lookahead_m,
-                self.distance_per_frame,
-            )
-            backward_distance = max(
-                0.0,
-                distance - backward_span,
-            )
-            start = self.road_point_at_distance(backward_distance)
-            end = self.road_point_at_distance(distance)
-
-        direction = end[:2] - start[:2]
-
-        if float(np.linalg.norm(direction)) <= 1e-9:
-            # Extremely short/local degenerate geometry: fall back to the
-            # nearest non-zero stored segment.
-            segment_index = min(
-                int(
-                    np.searchsorted(
-                        self.cumulative_distances,
-                        distance,
-                        side="right",
-                    ) - 1
-                ),
-                len(self.segment_lengths) - 1,
-            )
-            segment_index = max(segment_index, 0)
-            direction = (
-                self.points[segment_index + 1][:2]
-                - self.points[segment_index][:2]
-            )
-
-        return math.degrees(
-            math.atan2(direction[1], direction[0])
-        )
-
     def pose_at_frame(self, frame_index):
         distance = self.distance_at_frame(frame_index)
         point = self.road_point_at_distance(distance)
-        attitude = self.attitude_schedule["frames"][frame_index]
-        base = carla.Transform(
+        return carla.Transform(
             carla.Location(x=float(point[0]), y=float(point[1]),
                            z=float(point[2] + self.altitude_at_frame(frame_index))),
-            carla.Rotation(yaw=self.yaw_at_distance(distance)),
+            carla.Rotation(yaw=self.motion_plan[frame_index]["yaw_deg"]),
         )
-        return sensor_world_transform(base, dict(x=0.0, y=0.0, z=0.0),
-                                      dict(pitch=attitude["pitch_deg"], roll=attitude["roll_deg"], yaw=attitude["yaw_deg"]))
 
 
 ########################## 录制计划：决定录制帧数和结束条件 ################################
@@ -830,28 +743,13 @@ def print_recording_plan(
     print(f"Route map              : {route.map_name}")
     print(f"Planned path points    : {len(route.points)}")
     print(f"Route XY length        : {route.total_length:.3f} m")
-    print(
-        f"UAV altitude / road    : "
-        f"{route.altitude_min_m:.3f} .. {route.altitude_max_m:.3f} m"
-    )
-    print(
-        f"Altitude cycle         : "
-        f"{route.altitude_cycle_motion_seconds:.3f} moving s"
-    )
-    print(
-        f"Hover schedule         : every "
-        f"{route.actual_hover_after_motion_seconds:.3f} moving s for "
-        f"{route.actual_hover_duration_seconds:.3f} s"
-    )
+    print("Inspection profile:", route.inspection)
     print(f"Planned hovers         : {route.hover_count()}")
     print(f"Planner resolution     : {route.planner_resolution_m:.3f} m")
     print(f"Max stored XY segment  : {route.max_segment_length_m:.3f} m")
     print(f"Heading lookahead      : {route.heading_lookahead_m:.3f} m")
     print(f"Scheduled speed range  : {min(r['speed_mps'] for r in route.motion_plan):.3f} .. {max(r['speed_mps'] for r in route.motion_plan):.3f} m/s")
     print(f"Dataset FPS            : {fps:.3f} Hz")
-    print(
-        f"Disturbance events     : {len(route.attitude_schedule['events'])}"
-    )
     print(
         f"Planned duration       : "
         f"{route.estimated_duration():.3f} s"
@@ -866,7 +764,10 @@ def print_recording_plan(
 
     print(f"Recording mode         : {recording_mode}")
     print(f"Configured frames      : {configured_num_frames}")
-    print(f"Actual frames          : {actual_num_frames}")
+    if configured_num_frames == -1:
+        print("Recording ends after endpoint settling or timeout.")
+    else:
+        print(f"Requested frames       : {actual_num_frames}")
 
     if configured_num_frames > 0:
         coverage_distance = route.distance_at_frame(
@@ -1075,9 +976,27 @@ def actor_instance_semantic_tag(
 
 ########################## 静态地图对象：读取场景中不移动的车辆等对象 ################################
 
+def disable_configured_environment_objects(world, map_name, sim_cfg):
+    configured = sim_cfg.get("disabled_environment_objects", {}).get(map_name, {})
+    if not configured:
+        return set()
+
+    objects = {obj.id: obj.name for obj in world.get_environment_objects(carla.CityObjectLabel.Any)}
+    for object_id, name in configured.items():
+        if (not isinstance(object_id, int) or isinstance(object_id, bool)
+                or object_id not in objects or objects[object_id] != name):
+            raise ValueError(f"{map_name}: expected environment object {object_id} ({name}), "
+                             f"found {objects.get(object_id)!r}")
+    ids = set(configured)
+    world.enable_environment_objects(ids, False)
+    print(f"Disabled {len(ids)} environment objects on {map_name}: {sorted(ids)}")
+    return ids
+
+
 def collect_static_environment_objects(
     world,
     ann_cfg,
+    disabled_ids=(),
 ):
     """
     Load static vehicle-like level geometry once.
@@ -1125,7 +1044,7 @@ def collect_static_environment_objects(
     )
 
     result = []
-    seen_ids = set()
+    seen_ids = set(disabled_ids)
     counts = {}
 
     print("\nLoading static map vehicle objects...")
@@ -3587,20 +3506,20 @@ def prepare_world_for_route(
 
 ########################## 程序入口：读取配置并启动工具 ################################
 
-def main(route_file_override=None, options=None):
+def main(route_file_override=None, options=None, load_batch_maps=False):
     options = options or parse_args([])
-    config = load_config(route_file_override or options.route_file)
+    config = load_config(route_file_override or options.route_file, options.cruise_speed_mps)
+    if load_batch_maps:
+        config["simulation"]["auto_load_route_map"] = True
+    flight_cfg = config["carlaair"]
     options.weather = options.weather or config["weather"]["preset"]
     if options.weather not in config["weather"]["presets"]:
         raise ValueError("Unknown weather preset")
     if options.output_root is not None:
         config["output"]["root"] = options.output_root
-    if options.disturbance is not None:
-        config["uav"]["disturbance"]["enabled"] = options.disturbance
     if options.num_frames is not None:
         config["recording"]["num_frames"] = options.num_frames
     config["weather"]["preset"] = options.weather
-    config["uav"]["plan_num_frames"] = int(config["recording"]["num_frames"])
     validate_config(config)
 
     sim_cfg = config["simulation"]
@@ -3630,6 +3549,8 @@ def main(route_file_override=None, options=None):
         route,
         CONFIGURED_NUM_FRAMES,
     )
+    if NUM_FRAMES > route.required_frames():
+        raise ValueError("Requested recording length exceeds the full inspection route")
 
     print_recording_plan(
         route,
@@ -3648,11 +3569,10 @@ def main(route_file_override=None, options=None):
     scene_dir.mkdir(parents=True, exist_ok=True)
     run_key = scene_dir.relative_to(output_root).as_posix()
     print(f"Output: {scene_dir}")
-    print(f"Disturbance: {uav_cfg['disturbance']['enabled']}")
-    for name, data in (("motion_plan.json", {"fps": FPS, "frames": route.motion_plan}),
-                       ("attitude_schedule.json", route.attitude_schedule),
+    for name, data in (("motion_plan.json", {"fps": FPS, "frames": route.motion_plan, "inspection": route.inspection}),
                        ("scenes.json", scene_index(route.motion_plan, FPS))):
-        (scene_dir / name).write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf-8")
+        with (scene_dir / name).open("x", encoding="utf-8") as stream:
+            json.dump(data, stream, indent=2, allow_nan=False)
     shutil.copyfile(uav_cfg["route_source"], scene_dir / "route.yaml")
     with (scene_dir / "config.yaml").open("w", encoding="utf-8") as stream:
         YAML().dump(config, stream)
@@ -3661,8 +3581,8 @@ def main(route_file_override=None, options=None):
         return
 
     client = carla.Client(
-        "localhost",
-        2000,
+        flight_cfg["carla_host"],
+        int(flight_cfg["carla_port"]),
     )
     client.set_timeout(20.0)
 
@@ -3677,6 +3597,13 @@ def main(route_file_override=None, options=None):
     )
     original_settings = world.get_settings()
     original_weather = world.get_weather()
+    reference_map = world.get_map()
+    for anchor in uav_cfg["route"]["anchors"]:
+        lane = reference_map.get_waypoint_xodr(anchor["road_id"], anchor["lane_id"], anchor["s"])
+        expected = carla.Location(**{key:anchor[key] for key in "xyz"})
+        if lane is None or lane.transform.location.distance(expected) > 0.5:
+            raise ValueError(f"Anchor {anchor} disagrees with the active OpenDRIVE")
+    recorded_phases = []
 
     server_version = client.get_server_version()
     client_version = client.get_client_version()
@@ -3684,13 +3611,8 @@ def main(route_file_override=None, options=None):
     print("CARLA client version :", client_version)
     print("CARLA server version :", server_version)
 
-    if not str(server_version).startswith("0.9.16"):
-        print(
-            "WARNING: this v3.3 collector is designed for CARLA 0.9.16. "
-            "Visible 2D instance-to-ActorID matching may not be reliable "
-            "on older releases."
-        )
-
+    if client_version != server_version:
+        raise RuntimeError("Use the carla wheel bundled with the CarlaAir server")
     tm_port = int(
         traffic_cfg["tm_port"]
     )
@@ -3704,12 +3626,16 @@ def main(route_file_override=None, options=None):
     camera = None
     lidar = None
     instance_camera = None
+    flight = None
+    metadata = None
+    last_saved = -1
 
     vehicles = []
     walkers = []
     walker_controllers = []
 
     tm_sync_enabled = False
+    disabled_environment_ids = set()
 
     ########################## 输出：准备数据集目录和文件 ################################
 
@@ -3726,6 +3652,7 @@ def main(route_file_override=None, options=None):
     pose_dir = scene_dir / "pose"
     labels_dir = scene_dir / "labels"
     debug_dir = scene_dir / "debug_bbox"
+    instance_dir = scene_dir / "instance"
 
     scene_dir.mkdir(
         parents=True,
@@ -3803,6 +3730,10 @@ def main(route_file_override=None, options=None):
     try:
         ########################## 同步模式：让模拟器和传感器按同一帧运行 ################################
 
+        from carlaair_flight import CarlaAirFlight, ClockStartNotReady
+
+        flight = CarlaAirFlight(world, flight_cfg, FPS)
+
         weather_values = dict(config["weather"]["presets"][options.weather])
         world.set_weather(carla.WeatherParameters(**weather_values))
         applied_weather = world.get_weather()
@@ -3817,6 +3748,8 @@ def main(route_file_override=None, options=None):
         settings.fixed_delta_seconds = 1.0 / FPS
 
         world.apply_settings(settings)
+
+        disabled_environment_ids = disable_configured_environment_objects(world, route.map_name, sim_cfg)
 
         traffic_manager.set_synchronous_mode(
             True
@@ -3894,6 +3827,7 @@ def main(route_file_override=None, options=None):
                 collect_static_environment_objects(
                     world=world,
                     ann_cfg=ann_cfg,
+                    disabled_ids=disabled_environment_ids,
                 )
             )
 
@@ -3922,6 +3856,9 @@ def main(route_file_override=None, options=None):
         ########################## 初始 UAV：放置无人机并设置姿态 ################################
 
         initial_uav = route.pose_at_frame(0)
+        flight.start(initial_uav)
+        mount = {"attach_to": flight.actor, "attachment_type": carla.AttachmentType.Rigid}
+        initial_uav = carla.Transform()
 
         camera_tf = sensor_world_transform(
             initial_uav,
@@ -3951,6 +3888,7 @@ def main(route_file_override=None, options=None):
         camera = world.spawn_actor(
             camera_bp,
             camera_tf,
+            **mount,
         )
 
 
@@ -3998,24 +3936,19 @@ def main(route_file_override=None, options=None):
                 world.spawn_actor(
                     instance_bp,
                     camera_tf,
+                    **mount,
                 )
             )
+            instance_dir.mkdir(exist_ok=True)
 
         ########################## LiDAR：保存三维点云 ################################
 
-        lidar_bp = bp_lib.find(
-            "sensor.lidar.ray_cast"
-        )
+        lidar_blueprint = "sensor.lidar.hss_lidar"
+        lidar_bp = bp_lib.find(lidar_blueprint)
 
         lidar_attributes = {
             "channels": lidar_cfg["channels"],
             "range": lidar_cfg["range"],
-            "points_per_second": (
-                lidar_cfg[
-                    "points_per_second"
-                ]
-            ),
-            "rotation_frequency": FPS,
             "horizontal_fov": (
                 lidar_cfg[
                     "horizontal_fov"
@@ -4025,6 +3958,8 @@ def main(route_file_override=None, options=None):
             "lower_fov": lidar_cfg["lower_fov"],
             "sensor_tick": 0.0,
         }
+        rays_per_channel = max(1, round(lidar_cfg["points_per_second"] / (FPS * lidar_cfg["channels"])))
+        lidar_attributes["horizontal_resolution"] = lidar_cfg["horizontal_fov"] / rays_per_channel
 
         for key, value in lidar_attributes.items():
             lidar_bp.set_attribute(
@@ -4043,6 +3978,7 @@ def main(route_file_override=None, options=None):
         lidar = world.spawn_actor(
             lidar_bp,
             lidar_tf,
+            **mount,
         )
 
         ########################## 队列：接收并暂存传感器数据 ################################
@@ -4050,18 +3986,6 @@ def main(route_file_override=None, options=None):
         camera_queue = queue.Queue()
         lidar_queue = queue.Queue()
         instance_queue = queue.Queue()
-
-        camera.listen(
-            camera_queue.put
-        )
-        lidar.listen(
-            lidar_queue.put
-        )
-
-        if instance_camera is not None:
-            instance_camera.listen(
-                instance_queue.put
-            )
 
         ########################## 标定：保存传感器之间的内外参 ################################
 
@@ -4078,14 +4002,14 @@ def main(route_file_override=None, options=None):
             float(camera_cfg["fov"]),
         )
 
-        T_world_camera = matrix(camera_tf)
-        T_world_lidar = matrix(lidar_tf)
+        camera_mount_matrix = matrix(camera_tf)
+        lidar_mount_matrix = matrix(lidar_tf)
 
         T_camera_ue_lidar = (
             np.linalg.inv(
-                T_world_camera
+                camera_mount_matrix
             )
-            @ T_world_lidar
+            @ lidar_mount_matrix
         )
 
         T_camera_cv_lidar = (
@@ -4093,28 +4017,9 @@ def main(route_file_override=None, options=None):
             @ T_camera_ue_lidar
         )
 
-        altitude_profile = {
-            "type": "cosine_by_motion_time",
-            "min_above_road_m": float(route.altitude_min_m),
-            "max_above_road_m": float(route.altitude_max_m),
-            "cycle_motion_seconds": float(
-                route.altitude_cycle_motion_seconds
-            ),
-            "starts_at": "max_above_road_m",
-            "frozen_during_hover": True,
-        }
-        hover_profile = {
-            "after_motion_seconds": float(
-                route.actual_hover_after_motion_seconds
-            ),
-            "duration_seconds": float(
-                route.actual_hover_duration_seconds
-            ),
-            "events_before_route_end": int(route.hover_count()),
-            "nominal_position_and_altitude_frozen": True,
-            "attitude_schedule_continues": True,
-        }
-
+        altitude_profile = {k: route.inspection[k] for k in ("height_levels_m", "transitions", "height_events",
+                                                              "height_dwell_motion_s", "task_height_rate_limit_mps")}
+        hover_profile = route.inspection["observation"]
         calibration = {
             "format_version": 3,
             "run_key": run_key,
@@ -4150,9 +4055,6 @@ def main(route_file_override=None, options=None):
             "camera_fov_deg": float(
                 camera_cfg["fov"]
             ),
-            "lidar_rotation_frequency_hz": float(
-                FPS
-            ),
             "T_camera_ue_from_lidar": (
                 T_camera_ue_lidar.tolist()
             ),
@@ -4164,8 +4066,8 @@ def main(route_file_override=None, options=None):
             ),
             "camera_lidar_distance_m": float(
                 np.linalg.norm(
-                    T_world_camera[:3, 3]
-                    - T_world_lidar[:3, 3]
+                    camera_mount_matrix[:3, 3]
+                    - lidar_mount_matrix[:3, 3]
                 )
             ),
             "coordinate_systems": {
@@ -4187,6 +4089,11 @@ def main(route_file_override=None, options=None):
                 ),
             },
         }
+
+        calibration["lidar_blueprint"] = lidar_blueprint
+        calibration["T_body_lidar"] = lidar_mount_matrix.tolist()
+        calibration["lidar_horizontal_resolution_deg"] = lidar_attributes["horizontal_resolution"]
+        calibration["lidar_target_points_per_second"] = lidar_cfg["points_per_second"]
 
         with open(
             scene_dir / "calibration.json",
@@ -4215,9 +4122,8 @@ def main(route_file_override=None, options=None):
             "run_id": options.run_id,
             "weather": options.weather,
             "weather_parameters": weather_values,
-            "disturbance": dict(uav_cfg["disturbance"]),
-            "speed_profile": dict(uav_cfg["speed_profile"]),
-            "hover_profile": dict(uav_cfg["hover"]),
+            "speed_profile": route.inspection,
+            "hover_profile": hover_profile,
             "recording_complete": False,
             "scene_name": scene_name,
             "collector_version": "uav_v3.4",
@@ -4313,6 +4219,7 @@ def main(route_file_override=None, options=None):
                 traffic_cfg.get("bus_spawn_weight", 1.0)
             ),
             "static_environment": {
+                "disabled_ids": sorted(disabled_environment_ids),
                 "enabled": bool(
                     ann_cfg.get(
                         "static_environment",
@@ -4485,6 +4392,32 @@ def main(route_file_override=None, options=None):
             },
         }
 
+        metadata["flight_backend"] = "CarlaAir SimpleFlight"
+        metadata["drone_actor_id"] = flight.actor.id
+        metadata["carla_to_airsim_ned_offset_m"] = flight.ned_offset.tolist()
+        metadata["flight_clock"] = "airsim_frozen_before_sensor_tick"
+        metadata["capture_start"] = flight.begin_capture(route.pose_at_frame(0))
+        metadata["clock_preroll_frames"] = []
+        metadata["clock_quality"] = dict(limit_ms=flight.CLOCK_WARNING_NS/1e6, over_limit_samples=0,
+                                         max_raw_ms=0., max_mapped_ms=0.)
+        metadata.update(traffic_seed=RANDOM_SEED, landing_status="pending",
+                        route_sha256=hashlib.sha256((scene_dir/"route.yaml").read_bytes()).hexdigest(),
+                        map_opendrive_sha256=hashlib.sha256(world.get_map().to_opendrive().encode()).hexdigest(),
+                        split_group=route.name, T_body_lidar=lidar_mount_matrix.tolist(),
+                        coordinates={"carla_world": "LH +x reference forward +y right +z up",
+                                     "carla_body_and_lidar": "LH forward/right/up",
+                                     "airsim_world": "RH north/east/down, local simulation axes",
+                                     "airsim_body": "RH forward/right/down",
+                                     "orientation": "wxyz active body FRD to world NED",
+                                     "basis": "D=diag(1,1,-1); R_world_lidar=D R(q) D R_body_lidar"},
+                        time_base="CARLA elapsed simulation seconds; AirSim integer ns, anchored at first paired frame",
+                        height_source="simulation geometry at ordered reference route station")
+        metadata["inspection"] = route.inspection
+        metadata["inspection_profile_version"] = flight_cfg.get("inspection_profile_version", 1)
+        metadata["observation_results"] = []
+        metadata["actual_num_frames"] = 0
+        metadata["recording_purpose"] = "road_inspection"
+
         with open(
             scene_dir / "metadata.json",
             "w",
@@ -4500,61 +4433,55 @@ def main(route_file_override=None, options=None):
 
         ########################## 录制：逐帧推进模拟器并写入数据集 ################################
 
+        camera.listen(camera_queue.put)
+        lidar.listen(lidar_queue.put)
+        if instance_camera is not None:
+            instance_camera.listen(instance_queue.put)
+
         print()
         print("=" * 64)
         print("RECORDING START")
         print("=" * 64)
-        print(f"Frames to record: {NUM_FRAMES}")
+        dynamic_length = CONFIGURED_NUM_FRAMES == -1
+        print("Recording to route endpoint." if dynamic_length else f"Frames to record: {NUM_FRAMES}")
         print()
 
-        for i in range(NUM_FRAMES):
+        from inspection_flight import Observation, inspection_states, sample_counter
+        gate = None
+        i = k = 0
+        previous_sample = None
+        while (i < NUM_FRAMES or dynamic_length) and k < route.required_frames():
             ########################## UAV 和传感器姿态：记录每帧位姿 ################################
 
-            uav_tf = route.pose_at_frame(i)
+            uav_tf = route.pose_at_frame(k)
 
             route_distance = (
-                route.distance_at_frame(i)
+                route.distance_at_frame(k)
             )
 
-            motion_time = route.motion_time_at_frame(i)
-            is_hovering = route.is_hovering_at_frame(i)
-            hover_index = route.hover_index_at_frame(i)
-            altitude_above_road = route.altitude_at_frame(i)
+            motion_time = route.motion_time_at_frame(k)
+            is_hovering = route.is_hovering_at_frame(k)
+            hover_index = route.hover_index_at_frame(k)
+            altitude_above_road = route.altitude_at_frame(k)
+            row = route.motion_plan[k]
 
             route_progress = (
                 route_distance / route.total_length
             )
 
-            camera_tf = sensor_world_transform(
-                uav_tf,
-                camera_cfg["position"],
-                camera_cfg["rotation"],
-            )
+            flight.follow(uav_tf, route, k)
 
-            lidar_tf = sensor_world_transform(
-                uav_tf,
-                lidar_cfg["position"],
-                lidar_cfg["rotation"],
-            )
-
-            camera.set_transform(camera_tf)
-            lidar.set_transform(lidar_tf)
-
-            if instance_camera is not None:
-                instance_camera.set_transform(
-                    camera_tf
-                )
-
+            view_tf = flight.actor.get_transform()
             spectator.set_transform(
                 carla.Transform(
                     carla.Location(
-                        x=uav_tf.location.x,
-                        y=uav_tf.location.y,
-                        z=uav_tf.location.z + 5.0,
+                        x=view_tf.location.x,
+                        y=view_tf.location.y,
+                        z=view_tf.location.z + 5.0,
                     ),
                     carla.Rotation(
                         pitch=-60.0,
-                        yaw=uav_tf.rotation.yaw,
+                        yaw=view_tf.rotation.yaw,
                         roll=0.0,
                     ),
                 )
@@ -4562,18 +4489,20 @@ def main(route_file_override=None, options=None):
 
             ########################## 模拟器步进：推进一帧并等待传感器 ################################
 
-            carla_frame = world.tick()
+            carla_frame = flight.tick()
 
             image = get_frame(
                 camera_queue,
                 carla_frame,
                 "Camera",
+                strict=bool(i),
             )
 
             cloud = get_frame(
                 lidar_queue,
                 carla_frame,
                 "LiDAR",
+                strict=bool(i),
             )
 
             instance_image = None
@@ -4583,6 +4512,7 @@ def main(route_file_override=None, options=None):
                     instance_queue,
                     carla_frame,
                     "InstanceCamera",
+                    strict=bool(i),
                 )
 
             if image.frame != cloud.frame:
@@ -4602,6 +4532,45 @@ def main(route_file_override=None, options=None):
                     f"rgb={image.frame}, "
                     f"instance={instance_image.frame}"
                 )
+
+            reference_tf = uav_tf
+            snapshot = world.get_snapshot()
+            if snapshot.frame != carla_frame:
+                raise RuntimeError("CARLA advanced past the sensor measurement frame")
+            try:
+                uav_tf, flight_data = flight.frame_state(snapshot, check_truth=i % 25 == 0)
+            except ClockStartNotReady as exc:
+                preroll = metadata["clock_preroll_frames"]
+                if i != 0 or len(preroll) >= 3:
+                    raise
+                preroll.append({"carla_frame": carla_frame, "reason": str(exc)})
+                print(f"Clock settling before sample 0: {exc}", flush=True)
+                continue
+            flight_data["snapshot_timestamp_s"] = snapshot.timestamp.elapsed_seconds
+            flight_data["sensor_samples"] = {name: {"frame": int(m.frame), "timestamp_s": float(m.timestamp)}
+                                            for name, m in (("rgb", image), ("lidar", cloud), ("instance", instance_image))
+                                            if m is not None}
+            if previous_sample and (carla_frame != previous_sample["carla_frame"]+1 or
+                                    flight_data["airsim_timestamp_ns"] <= previous_sample["airsim_timestamp_ns"]):
+                raise RuntimeError("Discontinuous CARLA frames or non-increasing AirSim clock")
+            if i == 0:
+                metadata["clock_origin"] = dict(carla_s=snapshot.timestamp.elapsed_seconds,
+                                                airsim_ns=flight_data["airsim_timestamp_ns"], seconds_per_ns=1e-9,
+                                                first_target_ns=flight.clock_target_ns,
+                                                sample_period_ns=round(flight.dt*1e9),
+                                                mapped_warning_ns=flight.CLOCK_WARNING_NS)
+            rig = [(image, camera_mount_matrix), (cloud, lidar_mount_matrix)]
+            if instance_image is not None:
+                rig.append((instance_image, camera_mount_matrix))
+                flight_data["T_world_instance"] = matrix(instance_image.transform).tolist()
+            for measurement, body_from_sensor in rig:
+                expected = matrix(uav_tf) @ body_from_sensor
+                actual = matrix(measurement.transform)
+                if (np.linalg.norm(actual[:3, 3] - expected[:3, 3]) > 0.02
+                        or not np.allclose(actual[:3, :3], expected[:3, :3], atol=0.006)):
+                    raise RuntimeError(f"Rigid sensor mount mismatch in CARLA frame {carla_frame}")
+            if instance_image is not None:
+                instance_image.save_to_disk(str(instance_dir / f"{i:06d}.png"))
 
             ########################## RGB：保存彩色图像 ################################
 
@@ -4713,12 +4682,11 @@ def main(route_file_override=None, options=None):
                 "run_id": options.run_id,
                 "weather": options.weather,
                 "scene_id": "scene_%04d" % (i // round(20 * FPS)),
-                "base_yaw_deg": route.yaw_at_distance(route_distance),
-                "attitude_disturbance": route.attitude_schedule["frames"][i],
-                "motion_state": route.motion_plan[i]["motion_state"],
-                "speed_stage": route.motion_plan[i]["speed_stage"],
-                "cruise_time_s": route.motion_plan[i]["cruise_time_s"],
-                "uav_acceleration_mps2": route.motion_plan[i]["acceleration_mps2"],
+                "base_yaw_deg": row.get("yaw_deg", reference_tf.rotation.yaw),
+                "motion_state": row["motion_state"],
+                "speed_stage": row["speed_stage"],
+                "cruise_time_s": row["cruise_time_s"],
+                "uav_acceleration_mps2": row["acceleration_mps2"],
                 "sample_index": int(i),
                 "dataset_time_s": float(
                     dataset_time
@@ -4734,7 +4702,7 @@ def main(route_file_override=None, options=None):
                     route.speed
                 ),
                 "uav_effective_speed_mps": float(
-                    route.motion_plan[i]["speed_mps"]
+                    row["speed_mps"]
                 ),
                 "motion_time_s": float(motion_time),
                 "is_hovering": bool(is_hovering),
@@ -4756,7 +4724,7 @@ def main(route_file_override=None, options=None):
                     route_progress
                 ),
                 "route_finished": bool(
-                    route.is_finished(i)
+                    route.is_finished(k)
                 ),
                 "uav": pose_dict(uav_tf),
                 "camera": pose_dict(
@@ -4779,6 +4747,61 @@ def main(route_file_override=None, options=None):
                 ),
                 "annotation_stats": annotation_stats,
             }
+
+            road_z = reference_tf.location.z - altitude_above_road
+            frame_info.update(
+                flight_data,
+                uav_reference=pose_dict(reference_tf),
+                uav_reference_speed_mps=float(row["speed_mps"]),
+                uav_effective_speed_mps=flight_data["airsim_speed_mps"],
+                road_z_m=road_z,
+                altitude_above_road_m=uav_tf.location.z - road_z,
+            )
+
+            advance_plan = True
+            linear = flight_data["airsim_linear_velocity_ned_mps"]
+            ground_speed = math.hypot(*linear[:2])
+            road_z = float(route.road_point_at_distance(route_distance)[2])
+            road_location = carla.Location(reference_tf.location.x, reference_tf.location.y, road_z)
+            lane = reference_map.get_waypoint(road_location, project_to_road=False)
+            matched = lane is not None and abs(lane.transform.location.z-road_z) < 0.6
+            frame_info.update(reference_road_type=("junction" if lane.is_junction else "driving lane") if matched else "unknown",
+                              reference_lane=[lane.road_id,lane.section_id,lane.lane_id] if matched else None)
+            world_z = uav_tf.location.z
+            dt = image.timestamp-previous_sample["carla_timestamp"] if previous_sample else 1/FPS
+            dz_road = road_z-previous_sample["road_z_m"] if previous_sample else 0.
+            ds = route_distance-previous_sample["route_distance_m"] if previous_sample else 0.
+            dv = ground_speed-previous_sample["ground_speed_mps"] if previous_sample else 0.
+            phase = "accelerate" if dv/dt > 0.2 else "brake" if dv/dt < -0.2 else "cruise"
+            if ground_speed <= 0.3 and route_distance < 1:
+                phase = "start"
+            observed = is_hovering or k == route.required_frames()-1
+            if observed:
+                gate = gate or Observation()
+                phase, done, timeout = gate.update(image.timestamp, flight_data["reference_error_m"],
+                                                   flight_data["airsim_speed_mps"], 10 if is_hovering else 0)
+                frame_info.update(observation_net_s=gate.net, observation_timeout=timeout)
+                last_hold = k+1 == route.required_frames() or not route.is_hovering_at_frame(k+1)
+                if last_hold:
+                    advance_plan = done or timeout
+                    if advance_plan:
+                        metadata["observation_results"].append(dict(sample=i, station_m=route_distance,
+                            net_s=gate.net, timeout=timeout, speed_mps=flight_data["airsim_speed_mps"],
+                            position_error_m=flight_data["reference_error_m"]))
+                        gate = None
+            frame_info.update({key: row[key] for key in ("height_band_m", "task_height_m", "active_height_change",
+                                                         "injected_dz_m", "event_sign", "curvature_per_m")})
+            frame_info.update(plan_frame=k, planned_phase=row["motion_state"], actual_phase=phase,
+                              is_hovering=phase == "hover" and is_hovering,
+                              ground_speed_mps=ground_speed, world_vertical_mps=-linear[2],
+                              reference_road_vertical_mps=dz_road/dt, relative_vertical_mps=-linear[2]-dz_road/dt,
+                              reference_road_grade=dz_road/ds if ds > 1e-6 else None,
+                              reference_road_trend="up" if dz_road > 1e-4 else "down" if dz_road < -1e-4 else "level",
+                              road_z_m=road_z, altitude_above_road_m=world_z-road_z, actual_body_z_m=world_z,
+                              original_reference_z_m=road_z+row["task_height_m"],
+                              height_tracking_error_m=world_z-reference_tf.location.z)
+            recorded_phases.append(dict(motion_state=phase, speed_stage=row["speed_stage"]))
+            frame_info.update(inspection_states(frame_info))
 
             if SAVE_POSE:
                 with open(
@@ -4805,8 +4828,11 @@ def main(route_file_override=None, options=None):
                 )
             )
 
+            saved = sample_counter(i+1, None if dynamic_length else NUM_FRAMES)
+            state = "/".join(frame_info[key] for key in
+                             ("actual_phase", "task_height_state", "path_state", "injection_state"))
             print(
-                f"[{i + 1:04d}/{NUM_FRAMES:04d}] "
+                f"{saved} "
                 f"frame={carla_frame} "
                 f"lidar={points.shape[0]} "
                 f"objects={len(objects)} "
@@ -4826,9 +4852,7 @@ def main(route_file_override=None, options=None):
                 f"distance="
                 f"{route_distance:.1f}/"
                 f"{route.total_length:.1f}m "
-                f"progress="
-                f"{route_progress * 100.0:.1f}% "
-                f"state={'HOVER' if is_hovering else 'MOVE'} "
+                f"state={state} "
                 f"altitude={altitude_above_road:.1f}m "
                 f"UAV=("
                 f"{uav_tf.location.x:.1f}, "
@@ -4836,14 +4860,35 @@ def main(route_file_override=None, options=None):
                 f"{uav_tf.location.z:.1f})"
             )
 
+            last_saved = i
+            quality = metadata["clock_quality"]
+            raw_ms = abs(flight_data["airsim_clock_error_s"])*1000
+            mapped_ms = abs(flight_data["airsim_mapped_clock_error_s"])*1000
+            quality["over_limit_samples"] += int(max(raw_ms, mapped_ms) > quality["limit_ms"])
+            quality["max_raw_ms"] = max(raw_ms, quality["max_raw_ms"])
+            quality["max_mapped_ms"] = max(mapped_ms, quality["max_mapped_ms"])
+            previous_sample = frame_info
+            i += 1
+            k += int(advance_plan)
+
         ########################## 完成：输出本次录制的结果摘要 ################################
 
         metadata["recording_complete"] = True
+        (scene_dir/"scenes.json").write_text(json.dumps(scene_index(recorded_phases,FPS), indent=2), encoding="utf-8")
+        metadata.update(actual_num_frames=i, last_sample=last_saved, last_carla_frame=previous_sample["carla_frame"],
+                        reference_route_finished=previous_sample["route_finished"])
+        metadata["endpoint_settled"] = (previous_sample["route_finished"] and advance_plan
+                                         and not previous_sample.get("observation_timeout", True))
         (scene_dir / "metadata.json").write_text(json.dumps(metadata, indent=4), encoding="utf-8")
 
         print()
         print("=" * 64)
         print("RECORDING DONE")
+        print(f"Saved samples: {i}")
+        quality = metadata["clock_quality"]
+        print(f"Clock check: {'FAIL' if quality['over_limit_samples'] else 'PASS'}, "
+              f"{quality['over_limit_samples']} samples over {quality['limit_ms']:g} ms; "
+              f"max raw {quality['max_raw_ms']:.3f} ms, max paired {quality['max_mapped_ms']:.3f} ms")
         print("=" * 64)
         print("Scene:")
         print(scene_dir)
@@ -4864,12 +4909,18 @@ def main(route_file_override=None, options=None):
                 f"{route.total_length:.3f} m"
             )
             print(
-                "Final route endpoint reached:",
+                "Final reference endpoint reached:",
                 route.is_finished(
                     NUM_FRAMES - 1
                 ),
             )
+            print("Actual endpoint settled:", metadata["endpoint_settled"])
 
+    except Exception as exc:
+        if flight is not None and metadata is not None and not metadata["recording_complete"]:
+            metadata["recording_error"] = str(exc)
+            print(f"Recording interrupted after {last_saved+1} saved samples: {exc}", flush=True)
+        raise
     finally:
         ########################## 清理：停止控制器和传感器并恢复模拟器设置 ################################
 
@@ -4885,6 +4936,12 @@ def main(route_file_override=None, options=None):
                     sensor.stop()
                 except RuntimeError:
                     pass
+
+        if flight is not None:
+            try:
+                flight.end_capture()
+            except Exception as exc:
+                print(f"WARNING: CarlaAir clock cleanup failed: {exc}")
 
         for controller in walker_controllers:
             if controller is not None:
@@ -4926,13 +4983,42 @@ def main(route_file_override=None, options=None):
                     exc,
                 )
 
+        if disabled_environment_ids:
+            try:
+                world.enable_environment_objects(disabled_environment_ids, True)
+            except RuntimeError as exc:
+                print(f"WARNING: failed to re-enable environment objects: {exc}")
+
         if tm_sync_enabled:
             try:
-                traffic_manager.set_synchronous_mode(
-                    False
-                )
+                traffic_manager.set_synchronous_mode(False)
             except RuntimeError:
                 pass
+
+        if flight is not None:
+            try:
+                if not original_settings.synchronous_mode:
+                    # Contact physics needs the release's normal frame rate.
+                    # The final sensor sample has already been closed.
+                    world.apply_settings(original_settings)
+                flight.close(async_world=not original_settings.synchronous_mode)
+                landing = "landed"
+            except Exception as exc:
+                landing = "timeout" if isinstance(exc, TimeoutError) else "error"
+                if metadata is not None:
+                    metadata["landing_error"] = str(exc)
+                print(f"WARNING: CarlaAir flight cleanup failed: {exc}")
+            if metadata is not None:
+                metadata.update(landing_status=landing, actual_num_frames=last_saved+1, last_sample=last_saved)
+                try:
+                    state = flight.state()
+                    kin = state.kinematics_estimated
+                    metadata["landing_state"] = dict(landed_enum=int(state.landed_state), timestamp_ns=int(state.timestamp),
+                        position_ned_m=[kin.position.x_val, kin.position.y_val, kin.position.z_val],
+                        velocity_ned_mps=[kin.linear_velocity.x_val, kin.linear_velocity.y_val, kin.linear_velocity.z_val])
+                except Exception as exc:
+                    metadata["landing_state_read_error"] = str(exc)
+                (scene_dir / "metadata.json").write_text(json.dumps(metadata, indent=4), encoding="utf-8")
 
         try:
             world.set_weather(original_weather)

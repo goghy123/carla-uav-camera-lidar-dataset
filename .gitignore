@@ -8,6 +8,9 @@
 # CARLA Python API
 /PythonAPI/
 
+# AI Agents
+/docs/
+
 # Python cache
 __pycache__/
 *.py[cod]

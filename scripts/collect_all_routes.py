@@ -67,7 +67,7 @@ def main(argv=None):
     for entry in entries:
         route = load_yaml(CONFIG_DIR / entry["route_file"])["route"]
         for weather in weathers:
-            target = run_directory(output_root, route["map"], weather, options.run_id)
+            target = run_directory(output_root, route["map"].removesuffix("_Opt"), weather, options.run_id)
             if target in targets:
                 raise ValueError(f"Multiple routes target {target}; record route versions under different run IDs")
             targets.add(target)
@@ -93,7 +93,7 @@ def main(argv=None):
         print(f"RUN {index}/{len(jobs)}: {entry['name']} / {weather}")
         print("#" * 72)
         options.weather = weather
-        collect_route(route_file_override=entry["route_file"], options=options)
+        collect_route(route_file_override=entry["route_file"], options=options, load_batch_maps=len(entries) > 1)
 
     print("\nAll recording plans saved:" if options.plan_only else "\nAll routes recorded successfully:")
     print(output_root)

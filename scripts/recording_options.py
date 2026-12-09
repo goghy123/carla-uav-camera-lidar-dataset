@@ -1,5 +1,6 @@
 """Shared collection CLI; importing --help does not require CARLA."""
 import argparse
+import math
 import re
 from pathlib import Path
 
@@ -14,13 +15,13 @@ def parse_args(argv=None, batch=False):
     parser.add_argument("--weather", choices=(*WEATHERS, "all") if batch else WEATHERS,
                         default="all" if batch else None)
     parser.add_argument("--route-file", help="Route YAML, absolute or relative to configs/")
-    parser.add_argument("--num-frames", type=int, help="Positive trial length, or -1 for full route")
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--disturbance", dest="disturbance", action="store_true")
-    group.add_argument("--no-disturbance", dest="disturbance", action="store_false")
-    parser.set_defaults(disturbance=None)
+    parser.add_argument("--cruise-speed-mps", type=float, help="Override straight-line ground speed")
+    parser.add_argument("--num-frames", type=int, help="Positive sample count, or -1 for full route")
     parser.add_argument("--plan-only", action="store_true", help="Save plans without connecting to CARLA")
     args = parser.parse_args(argv)
+    cruise = args.cruise_speed_mps
+    if cruise is not None and (not math.isfinite(cruise) or cruise <= 0):
+        parser.error("--cruise-speed-mps needs a positive finite speed")
     if not re.fullmatch(r"run_[0-9]{4,}", args.run_id):
         parser.error("--run-id must be run_ followed by at least four digits")
     if args.num_frames is not None and args.num_frames != -1 and args.num_frames <= 0:
