@@ -67,7 +67,6 @@ class CarlaAirFlight:
             raise RuntimeError("Start CarlaAir recording with the drone on the ground")
         spawn = xyz(self.actor.get_location())
         self.ned_offset = ned_xyz(state.kinematics_estimated.position) - spawn * self.ned_sign
-        self.last_collision = self.client.simGetCollisionInfo(vehicle_name=self.vehicle_name).time_stamp
         self.client.enableApiControl(True, vehicle_name=self.vehicle_name)
         self.has_control = True
         if not self.client.armDisarm(True, vehicle_name=self.vehicle_name):
@@ -135,12 +134,24 @@ class CarlaAirFlight:
         if (position_error >= self.START_POSITION_TOLERANCE_M
                 or speed >= self.START_SPEED_TOLERANCE_MPS):
             raise RuntimeError(f"Drone moved before recording: {position_error:.2f} m from start at {speed:.2f} m/s")
+        # AirSim retains the last impact across takeoff, transit and sensor setup.
+        # Snapshot it with physics frozen, before the first capture step.
+        contact = self.client.simGetCollisionInfo(vehicle_name=self.vehicle_name)
+        self.capture_collision_stamp = int(contact.time_stamp)
+        start = {"position_error_m": float(position_error), "speed_mps": float(speed),
+                 "airsim_timestamp_ns": int(state.timestamp), "collision_timestamp_ns": self.capture_collision_stamp}
+        if self.capture_collision_stamp:
+            separation = kinematics.position.distance_to(contact.position)
+            start.update(collision_object=contact.object_name, distance_from_contact_m=float(separation))
+            if contact.has_collided and not separation > self.START_POSITION_TOLERANCE_M:
+                raise RuntimeError(f"Drone still at reported contact with {contact.object_name} before recording "
+                                   f"(distance from collision position {separation:.2f} m)")
         self.clock_target_ns = state.timestamp
         self.clock_origin = None
         if self.cruise is not None:
             from inspection_flight import HorizontalCommand
             self.horizontal = HorizontalCommand(ned_xyz(kinematics.linear_velocity)[:2], self.dt)
-        return {"position_error_m": float(position_error), "speed_mps": float(speed)}
+        return start
 
     def advance_physics(self, seconds):
         if self.step_client is None:
@@ -246,13 +257,15 @@ class CarlaAirFlight:
         state = self.state()
         if int(state.timestamp) != self.frozen_timestamp_ns:
             raise RuntimeError(f"CARLA frame {snapshot.frame}: AirSim advanced during the sensor tick")
+        collision = self.client.simGetCollisionInfo(vehicle_name=self.vehicle_name)
+        if collision.time_stamp > self.capture_collision_stamp:
+            raise RuntimeError(f"CARLA frame {snapshot.frame}: CarlaAir drone collided with {collision.object_name} "
+                               f"(collision timestamp {collision.time_stamp}, "
+                               f"capture baseline {self.capture_collision_stamp})")
         clock_error_s, mapped_error_s = self.clock_errors(
             snapshot.frame, snapshot.timestamp.elapsed_seconds, int(state.timestamp), self.client.simIsPause())
         airsim_position = ned_xyz(state.kinematics_estimated.position)
         error = np.linalg.norm(airsim_position - (xyz(transform.location) * self.ned_sign + self.ned_offset))
-        collision = self.client.simGetCollisionInfo(vehicle_name=self.vehicle_name)
-        if collision.has_collided and collision.time_stamp != self.last_collision:
-            raise RuntimeError(f"CarlaAir drone collided with {collision.object_name}")
         kin = state.kinematics_estimated
         q = kin.orientation
         sample = {
