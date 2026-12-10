@@ -1972,6 +1972,7 @@ class FramePrefetcher:
         frame_count = len(
             self.frames
         )
+        wanted = set()
 
         for offset in range(
             min(
@@ -1989,9 +1990,11 @@ class FramePrefetcher:
             elif index >= frame_count:
                 break
 
-            self.submit(
-                index
-            )
+            wanted.add(index)
+            self.submit(index)
+
+        for index in self.jobs.keys() - wanted:
+            self.jobs.pop(index).cancel()
 
     def get(
         self,
@@ -2550,6 +2553,8 @@ class DatasetPlayerWindow(
             "Space",
             self.toggle_pause,
         )
+        self.add_shortcut("Left", lambda: self.step_frame(-1))
+        self.add_shortcut("Right", lambda: self.step_frame(1))
 
         self.add_shortcut(
             "R",
@@ -3014,6 +3019,24 @@ class DatasetPlayerWindow(
                 self.canvas.update()
                 return
 
+        self.show_frame(next_index)
+
+    def step_frame(self, offset):
+        if self.closed:
+            return
+        self.timer.stop()
+        self.paused = True
+        self.ended = False
+        index = self.current_index + offset
+        if self.args.loop:
+            index %= len(self.frames)
+        if 0 <= index < len(self.frames) and index != self.current_index:
+            self.show_frame(index)
+        else:
+            self.update_status_text()
+            self.canvas.update()
+
+    def show_frame(self, next_index):
         t0 = time.perf_counter()
 
         data = self.prefetcher.get(
@@ -3055,7 +3078,7 @@ class DatasetPlayerWindow(
             - t0
         ) * 1000.0
 
-        self.frame_pending_draw = True
+        self.frame_pending_draw = not self.paused
 
         self.canvas.update()
 
@@ -3367,16 +3390,15 @@ def main():
         "LiDAR bbox intersects the current --range cube."
     )
     print(
-        "  Dataset labels are hard-filtered during recording by the "
-        "configured LiDAR visibility threshold."
+        "  For each run's recording filters, see annotations in its config.yaml."
     )
     print(
         "  --min-lidar-points is an additional playback-only threshold; "
         "it never makes an invalid recorded object valid."
     )
     print(
-        "  Newly recorded dynamic objects must pass both the recorder's "
-        "LiDAR-point and RGB-visible-pixel hard thresholds."
+        "  New recordings with the LiDAR FOV filter enabled store the fraction "
+        "of each retained 3D box inside the configured range and field of view."
     )
     print(
         "  Overlay text shows pts=<LiDAR points> and rgbpx=<visible RGB pixels>."
@@ -3392,6 +3414,7 @@ def main():
     print()
     print("Controls:")
     print("  SPACE : pause / resume")
+    print("  Left / Right : pause and step one frame back / forward")
     print("  B     : visible -> projected -> off 2D bbox")
     print("  C     : toggle projected 3D cuboids on RGB")
     print("  L     : toggle LiDAR 3D boxes")

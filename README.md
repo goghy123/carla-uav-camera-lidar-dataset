@@ -101,7 +101,7 @@ dataset/
 - `pose/*.json`：逐帧机身位姿、AirSim 时间戳与四元数、实际速度、任务高度、注入偏移及运动阶段。
 - `labels/*.json`：目标类别、可见性、LiDAR 点数及 2D/3D 边界框。
 - `calibration.json`：相机内参、相机与 LiDAR 的固定相对外参及坐标系定义。
-- `metadata.json`：本次录制的身份、实际天气、交通数量、时钟和降落状态。写盘完成后 `recording_complete` 为 `true`。
+- `metadata.json`：记录航次身份、实际天气、交通数量、时钟和降落状态。`static_environment.hidden_classes` 列出本次生效的静态屏蔽类别，`static_environment.disabled_ids` 列出按类别和按地图 ID 合并后禁用的静态实例。写盘完成后 `recording_complete` 为 `true`。
 - `route.yaml`、`config.yaml`：本次录制实际使用的路线与配置副本。
 - `motion_plan.json`：预先生成的逐帧速度、路程、悬停和运动时间计划。
 - `instance/*.png`：与 RGB 对齐的实例分割图。
@@ -134,6 +134,8 @@ python -m pip install -r requirements.txt
 - `carlaair.cruise_speed_mps` 设置直线目标地速，`uav.route_file` 选择默认路线。
 - `traffic.num_vehicles` 设置全图请求生成的车辆数，默认 500。`traffic.bus_spawn_weight` 调整巴士蓝图的抽样权重，实际生成数量见航次元数据。交通热身默认 60 个仿真秒。
 - `simulation.disabled_environment_objects` 按地图配置静态实例的整数 ID 和名称。采集器在热身前禁用对应对象，录制时跳过其标注，清理时重新启用。
+- `annotations.lidar_fov_filter.min_bbox_volume_fraction` 设置 3D 标注框的最低体积覆盖率，当前为 `0.85`。录制器估算框内同时位于 LiDAR 视场和 120 m 量程内的体积，再除以完整框体积。动态车和静态地图车均须达到该阈值，恰好 85% 也通过。
+- `simulation.hide_static_targets.enabled` 控制录制时是否按类别屏蔽静态地图对象，默认关闭。开启后，只有同时出现在 `simulation.hide_static_targets.classes` 和 `annotations.classes` 中的类别才会被屏蔽。可选类别为 `car`、`truck`、`bus`、`motorcycle`、`bicycle`、`pedestrian`。静态面包车随 `car` 一起处理。命中的静态对象在生成交通前被禁用，录制时跳过其标注，清理时重新启用。按地图 ID 配置的禁用清单独立生效。
 
 ### 采集路线编辑
 
@@ -163,6 +165,8 @@ python scripts/route_editor.py
 > 在运行采集脚本之前注意**关闭**路线编辑器，否则采集脚本有可能会录到路线编辑器加载的路线信标。
 
 #### 录制单张地图
+
+> **提醒**　回放 `Town10HD` 时，请留意进度 `540/2135` 至 `569/2135` 的桥面路段，部分桥下车辆有 LiDAR 回波，但在 RGB 中仅露出很小一部分或完全不可见。整理数据时，请结合两侧视图逐帧核对，仅手动删除确认需要剔除的桥下车辆实例标注，保留同帧其他目标。
 
 以 Town10HD 晴天全程为例，在项目根目录执行：
 
@@ -205,6 +209,7 @@ python scripts/play_uavdataset.py `
     --fps 10 `
     --range 80 `
     --max-points 0 `
+    --min-lidar-points 1 `
     --prefetch 12 `
     --io-workers 2
 ```
@@ -221,6 +226,7 @@ python scripts/play_uavdataset.py `
 - `fps`：目标回放帧率，默认 `15`；对于默认 10 Hz 原始录制，设为 `10` 可按采集帧率回放。
 - `range`：LiDAR 三维视图的显示范围，单位米，默认 `80`。
 - `max-points`：单帧最多显示的点数，默认 `0`，显示范围内全部点云。
+- `--min-lidar-points` 设置回放时显示 GT 框所需的最少框内点数，默认 `3`。
 - `prefetch`：预加载帧数，默认 `8`；增大可缓解磁盘读取等待，但会增加内存占用。
 - `io-workers`：后台读取线程数，默认 `2`。
 - `point-size`：点云显示大小，默认 `2.0`。
@@ -229,7 +235,8 @@ python scripts/play_uavdataset.py `
 
 窗口快捷键如下：
 
-- `Space`：暂停或继续回放。
+- `Space`：暂停或继续回放。或从当前帧继续播放。
+- `←` / `→`：暂停并切换到上一帧 / 下一帧。默认到首尾即止，启用 `--loop` 后可从首帧回到末帧，也可从末帧前进到首帧。
 - `B`：在可见区域框、完整投影框和关闭 2D 框之间切换。
 - `C`：显示或隐藏 RGB 图像中的投影 3D 框。
 - `L`：显示或隐藏 LiDAR 视图中的 3D 框。

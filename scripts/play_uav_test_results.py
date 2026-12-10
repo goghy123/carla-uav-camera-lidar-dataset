@@ -646,13 +646,17 @@ class FramePrefetcher:
         )
 
     def prefetch(self, current):
-        for offset in range(1, self.args.prefetch + 1):
+        wanted = set()
+        for offset in range(1, min(self.args.prefetch, len(self.frames)) + 1):
             index = current + offset
             if index >= len(self.frames):
                 if not self.args.loop:
                     break
                 index %= len(self.frames)
+            wanted.add(index)
             self._submit(index)
+        for index in self.futures.keys() - wanted:
+            self.futures.pop(index).cancel()
 
     def get(self, index):
         self._submit(index)
@@ -744,6 +748,7 @@ class UAVResultPlayer(QMainWindow):
         self.shortcuts=[]
         for key, callback in (
             ("Space", self.toggle_pause), ("R", self.reset_pc_camera), ("B", self.toggle_bbox_mode),
+            ("Left", lambda: self.step_frame(-1)), ("Right", lambda: self.step_frame(1)),
             ("C", self.toggle_rgb_3d), ("L", self.toggle_lidar_3d), ("T", self.toggle_text),
             ("P", self.toggle_point_color), ("F", self.toggle_frustum), ("G", self.toggle_gt),
             ("D", self.toggle_pred), ("Q", self.close), ("Esc", self.close),
@@ -851,12 +856,31 @@ class UAVResultPlayer(QMainWindow):
             if self.args.loop: next_index=0
             else:
                 self.ended=True; self.timer.stop(); self.update_status(); self.canvas.update(); return
+        self.show_frame(next_index)
+
+    def step_frame(self, offset):
+        if self.closed:
+            return
+        self.timer.stop()
+        self.paused = True
+        self.ended = False
+        index = self.current_index + offset
+        if self.args.loop:
+            index %= len(self.frames)
+        if 0 <= index < len(self.frames) and index != self.current_index:
+            self.show_frame(index)
+        else:
+            self.update_status()
+            self.canvas.update()
+
+    def show_frame(self, next_index):
         t0=time.perf_counter(); data=self.prefetcher.get(next_index); self.last_fetch_ms=(time.perf_counter()-t0)*1000.0
         t0=time.perf_counter(); self.current_index=next_index; self.current_data=data
         shape_changed=data.rgb.shape!=self.last_rgb_shape
         if shape_changed: self.last_rgb_shape=data.rgb.shape
         self.update_frame_visuals(data, reset_rgb=shape_changed); self.last_submit_ms=(time.perf_counter()-t0)*1000.0
-        self.frame_pending_draw=True; self.canvas.update()
+        self.frame_pending_draw = not self.paused
+        self.canvas.update()
 
     def toggle_pause(self):
         if self.ended: return
@@ -988,6 +1012,7 @@ def main():
     print()
     print("快捷键：")
     print("  Space  暂停 / 继续")
+    print("  ← / →  暂停并切到上一 / 下一测试关键帧")
     print("  B      2D 框模式切换")
     print("  C      RGB 上的 3D 框开 / 关")
     print("  L      LiDAR 3D 框开 / 关")

@@ -61,6 +61,11 @@ STATIC_ENV_CLASS_TO_CITY_LABEL = {
     "bicycle": carla.CityObjectLabel.Bicycle,
 }
 
+HIDEABLE_STATIC_LABELS = {
+    **STATIC_ENV_CLASS_TO_CITY_LABEL,
+    "pedestrian": carla.CityObjectLabel.Pedestrians,
+}
+
 BBOX_EDGES = [
     (0, 1), (1, 3), (3, 2), (2, 0),
     (0, 4), (4, 5), (5, 1), (5, 7),
@@ -292,6 +297,13 @@ def validate_config(config):
             )
 
         lidar_filter_cfg = ann_cfg.get("lidar_fov_filter", {})
+        if lidar_filter_cfg.get("enabled", True):
+            fraction = lidar_filter_cfg.get("min_bbox_volume_fraction")
+            if fraction is None or not 0.0 < float(fraction) <= 1.0:
+                raise ValueError(
+                    "annotations.lidar_fov_filter.min_bbox_volume_fraction "
+                    "must be set in (0, 1]"
+                )
         samples_per_axis = int(
             lidar_filter_cfg.get("bbox_samples_per_axis", 5)
         )
@@ -845,6 +857,8 @@ def print_recording_plan(
             f"LiDAR FOV filter       : "
             f"{lidar_filter_cfg.get('enabled', True)}"
         )
+        if lidar_filter_cfg.get("enabled", True):
+            print(f"Min LiDAR box coverage : {float(lidar_filter_cfg['min_bbox_volume_fraction']):.2%}")
         print(
             f"Static camera FOV gate : "
             f"{camera_fov_filter_cfg.get('enabled', True)}"
@@ -976,20 +990,33 @@ def actor_instance_semantic_tag(
 
 ########################## 静态地图对象：读取场景中不移动的车辆等对象 ################################
 
-def disable_configured_environment_objects(world, map_name, sim_cfg):
-    configured = sim_cfg.get("disabled_environment_objects", {}).get(map_name, {})
-    if not configured:
-        return set()
+def static_classes_to_hide(sim_cfg, ann_cfg):
+    setting = sim_cfg.get("hide_static_targets", {})
+    if not isinstance(setting, dict) or not isinstance(setting.get("enabled", False), bool):
+        raise ValueError("simulation.hide_static_targets.enabled must be a boolean")
+    classes = setting.get("classes", [])
+    if not isinstance(classes, list) or any(
+        not isinstance(name, str) or name not in HIDEABLE_STATIC_LABELS for name in classes
+    ):
+        raise ValueError(f"simulation.hide_static_targets.classes must be a list drawn from "
+                         f"{sorted(HIDEABLE_STATIC_LABELS)} (static vans use car)")
+    if not setting.get("enabled", False):
+        return []
+    return sorted(set(classes).intersection(ann_cfg.get("classes", [])))
 
-    objects = {obj.id: obj.name for obj in world.get_environment_objects(carla.CityObjectLabel.Any)}
-    for object_id, name in configured.items():
-        if (not isinstance(object_id, int) or isinstance(object_id, bool)
-                or object_id not in objects or objects[object_id] != name):
-            raise ValueError(f"{map_name}: expected environment object {object_id} ({name}), "
-                             f"found {objects.get(object_id)!r}")
+
+def environment_ids_to_disable(world, map_name, sim_cfg, hidden_classes):
+    configured = sim_cfg.get("disabled_environment_objects", {}).get(map_name, {})
+    if configured:
+        objects = {obj.id: obj.name for obj in world.get_environment_objects(carla.CityObjectLabel.Any)}
+        for object_id, name in configured.items():
+            if (not isinstance(object_id, int) or isinstance(object_id, bool)
+                    or object_id not in objects or objects[object_id] != name):
+                raise ValueError(f"{map_name}: expected environment object {object_id} ({name}), "
+                                 f"found {objects.get(object_id)!r}")
     ids = set(configured)
-    world.enable_environment_objects(ids, False)
-    print(f"Disabled {len(ids)} environment objects on {map_name}: {sorted(ids)}")
+    for name in hidden_classes:
+        ids.update(obj.id for obj in world.get_environment_objects(HIDEABLE_STATIC_LABELS[name]))
     return ids
 
 
@@ -1771,179 +1798,91 @@ def make_bbox_local_grid(extent_xyz, samples_per_axis=5):
     )
 
 
-def bbox_lidar_fov_status(
-    lidar_from_bbox,
-    extent_xyz,
-    lidar_cfg,
-    ann_cfg,
-):
-    """
-    Check whether any sampled part of an oriented actor bbox lies inside the
-    LiDAR detection volume defined by:
+def clipped_grid_volume_fraction(clearance):
+    """Integrate the nonnegative region using linear interpolation per tetrahedron."""
+    if np.all(clearance >= 0):
+        return 1.0
+    if np.all(clearance <= 0):
+        return 0.0
 
-      - range
-      - horizontal_fov
-      - lower_fov / upper_fov
+    # Each grid cell has six equal-volume tetrahedra sharing the 0--7 diagonal.
+    cells = np.lib.stride_tricks.sliding_window_view(clearance, (2, 2, 2)).reshape(-1, 8)
+    tetrahedra = [[0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7],
+                  [0, 2, 6, 7], [0, 4, 5, 7], [0, 4, 6, 7]]
+    a, b, c, d = np.sort(cells[:, tetrahedra].reshape(-1, 4), axis=1).T
+    volume = float(np.count_nonzero(a >= 0))
 
-    This function performs geometry-only FOV/range filtering. Occlusion and
-    actual detectability are handled separately by the real LiDAR-return
-    visibility filter.
+    # A single inside (or outside) vertex cuts off a tetrahedron. Its volume
+    # fraction is the product of the three edge fractions measured from its tip.
+    one_inside = (c < 0) & (d > 0)
+    tip = d[one_inside]
+    edges = [tip / (tip - v[one_inside]) for v in (a, b, c)]
+    volume += np.prod(edges, axis=0).sum()
 
-    CARLA LiDAR local coordinates:
-      x forward, y right, z up.
-    """
-    filter_cfg = ann_cfg.get(
-        "lidar_fov_filter",
-        {},
-    )
+    one_outside = (a < 0) & (b >= 0)
+    tip = a[one_outside]
+    edges = [tip / (tip - v[one_outside]) for v in (b, c, d)]
+    volume += (1.0 - np.prod(edges, axis=0)).sum()
 
-    samples_per_axis = int(
-        filter_cfg.get(
-            "bbox_samples_per_axis",
-            5,
-        )
-    )
+    # Two inside vertices retain a wedge composed of three tetrahedra.
+    two_inside = (b < 0) & (c >= 0)
+    a2, b2, c2, d2 = (v[two_inside] for v in (a, b, c, d))
+    ca, cb = c2 / (c2 - a2), c2 / (c2 - b2)
+    da, db = d2 / (d2 - a2), d2 / (d2 - b2)
+    volume += (ca * cb + ca * (1.0 - cb) * db + (1.0 - ca) * da * db).sum()
+    return float(np.clip(volume / len(a), 0.0, 1.0))
 
-    local_points = make_bbox_local_grid(
-        extent_xyz,
-        samples_per_axis,
-    )
 
-    points_lidar = transform_points(
-        local_points,
-        lidar_from_bbox,
-    )
+def bbox_lidar_fov_status(lidar_from_bbox, extent_xyz, lidar_cfg, ann_cfg):
+    """Estimate Vol(box intersect LiDAR detection volume) / Vol(box)."""
+    filter_cfg = ann_cfg["lidar_fov_filter"]
+    min_fraction = float(filter_cfg["min_bbox_volume_fraction"])
+    samples_per_axis = int(filter_cfg.get("bbox_samples_per_axis", 5))
+    local_points = make_bbox_local_grid(extent_xyz, samples_per_axis)
+    points_lidar = transform_points(local_points, lidar_from_bbox)
+    x, y, z = points_lidar.T
+    horizontal_distance = np.hypot(x, y)
 
-    x = points_lidar[:, 0]
-    y = points_lidar[:, 1]
-    z = points_lidar[:, 2]
+    sensor_range = float(lidar_cfg["range"])
+    annotation_range = float(ann_cfg.get("max_distance_m", sensor_range))
+    effective_range = min(sensor_range, annotation_range)
+    horizontal_fov = float(lidar_cfg["horizontal_fov"])
+    lower_fov = float(lidar_cfg["lower_fov"])
+    upper_fov = float(lidar_cfg["upper_fov"])
 
-    horizontal_distance = np.hypot(
-        x,
-        y,
-    )
+    # Each clearance is in metres and is nonnegative inside its boundary.
+    clearance = effective_range - np.hypot(horizontal_distance, z)
+    if lower_fov > -90:
+        angle = math.radians(lower_fov)
+        lower_clearance = z * math.cos(angle) - horizontal_distance * math.sin(angle)
+        clearance = np.minimum(clearance, lower_clearance)
+    if upper_fov < 90:
+        angle = math.radians(upper_fov)
+        upper_clearance = horizontal_distance * math.sin(angle) - z * math.cos(angle)
+        clearance = np.minimum(clearance, upper_clearance)
+    if horizontal_fov < 360:
+        angle = math.radians(horizontal_fov / 2.0)
+        horizontal_clearance = x * math.sin(angle) - np.abs(y) * math.cos(angle)
+        clearance = np.minimum(clearance, horizontal_clearance)
 
-    distances = np.sqrt(
-        x * x
-        + y * y
-        + z * z
-    )
-
-    azimuth_deg = np.degrees(
-        np.arctan2(
-            y,
-            x,
-        )
-    )
-
-    elevation_deg = np.degrees(
-        np.arctan2(
-            z,
-            horizontal_distance,
-        )
-    )
-
-    sensor_range = float(
-        lidar_cfg["range"]
-    )
-
-    annotation_range = float(
-        ann_cfg.get(
-            "max_distance_m",
-            sensor_range,
-        )
-    )
-
-    effective_range = min(
-        sensor_range,
-        annotation_range,
-    )
-
-    horizontal_fov = float(
-        lidar_cfg["horizontal_fov"]
-    )
-
-    lower_fov = float(
-        lidar_cfg["lower_fov"]
-    )
-
-    upper_fov = float(
-        lidar_cfg["upper_fov"]
-    )
-
-    range_mask = (
-        distances
-        <= effective_range + 1e-6
-    )
-
-    vertical_mask = (
-        (elevation_deg >= lower_fov - 1e-6)
-        & (elevation_deg <= upper_fov + 1e-6)
-    )
-
-    if horizontal_fov >= 359.999:
-        horizontal_mask = np.ones(
-            len(points_lidar),
-            dtype=bool,
-        )
-    else:
-        half_horizontal_fov = (
-            horizontal_fov / 2.0
-        )
-
-        horizontal_mask = (
-            np.abs(azimuth_deg)
-            <= half_horizontal_fov + 1e-6
-        )
-
-    angular_mask = (
-        vertical_mask
-        & horizontal_mask
-    )
-
-    inside_mask = (
-        range_mask
-        & angular_mask
-    )
-
-    inside_count = int(
-        np.count_nonzero(
-            inside_mask
-        )
-    )
+    fraction = 0.0
+    if np.all(np.asarray(extent_xyz) > 0):
+        fraction = clipped_grid_volume_fraction(clearance.reshape((samples_per_axis,) * 3))
 
     return {
-        "in_detection_volume": bool(
-            inside_count > 0
-        ),
-        "num_bbox_test_points": int(
-            len(points_lidar)
-        ),
-        "num_bbox_test_points_inside": int(
-            inside_count
-        ),
-        "method": "bbox_volume_grid_sampling",
-        "bbox_samples_per_axis": int(
-            samples_per_axis
-        ),
-        "sensor_range_m": float(
-            sensor_range
-        ),
-        "annotation_max_distance_m": float(
-            annotation_range
-        ),
-        "effective_range_m": float(
-            effective_range
-        ),
-        "horizontal_fov_deg": float(
-            horizontal_fov
-        ),
-        "lower_fov_deg": float(
-            lower_fov
-        ),
-        "upper_fov_deg": float(
-            upper_fov
-        ),
+        "in_detection_volume": fraction >= min_fraction or math.isclose(fraction, min_fraction, rel_tol=1e-14),
+        "bbox_volume_fraction": fraction,
+        "min_bbox_volume_fraction": min_fraction,
+        "num_bbox_test_points": len(clearance),
+        "num_bbox_test_points_inside": int(np.count_nonzero(clearance >= 0)),
+        "method": "bbox_volume_tetrahedral_clipping",
+        "bbox_samples_per_axis": samples_per_axis,
+        "sensor_range_m": sensor_range,
+        "annotation_max_distance_m": annotation_range,
+        "effective_range_m": effective_range,
+        "horizontal_fov_deg": horizontal_fov,
+        "lower_fov_deg": lower_fov,
+        "upper_fov_deg": upper_fov,
     }
 
 
@@ -3530,6 +3469,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
     lidar_cfg = config["sensors"]["lidar"]
     output_cfg = config["output"]
     ann_cfg = config.get("annotations", {})
+    hidden_static_classes = static_classes_to_hide(sim_cfg, ann_cfg)
 
     FPS = float(recording_cfg["fps"])
     CONFIGURED_NUM_FRAMES = int(
@@ -3749,7 +3689,10 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
 
         world.apply_settings(settings)
 
-        disabled_environment_ids = disable_configured_environment_objects(world, route.map_name, sim_cfg)
+        disabled_environment_ids = environment_ids_to_disable(world, route.map_name, sim_cfg, hidden_static_classes)
+        if disabled_environment_ids:
+            world.enable_environment_objects(disabled_environment_ids, False)
+            print(f"Disabled {len(disabled_environment_ids)} static objects on {route.map_name}")
 
         traffic_manager.set_synchronous_mode(
             True
@@ -4220,6 +4163,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
             ),
             "static_environment": {
                 "disabled_ids": sorted(disabled_environment_ids),
+                "hidden_classes": hidden_static_classes,
                 "enabled": bool(
                     ann_cfg.get(
                         "static_environment",
@@ -4307,7 +4251,8 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
                             True,
                         )
                     ),
-                    "method": "bbox_volume_grid_sampling",
+                    "method": "bbox_volume_tetrahedral_clipping",
+                    "min_bbox_volume_fraction": ann_cfg.get("lidar_fov_filter", {}).get("min_bbox_volume_fraction"),
                     "bbox_samples_per_axis": int(
                         ann_cfg.get(
                             "lidar_fov_filter",

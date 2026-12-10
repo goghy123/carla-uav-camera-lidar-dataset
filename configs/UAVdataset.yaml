@@ -21,6 +21,13 @@ simulation:
   # false：保留旧的严格检查行为，地图不一致时直接报错退出。
   auto_load_route_map: false
 
+  # 屏蔽同时列在此处和 annotations.classes 中的静态地图对象。
+  # 为 true 时会同时屏蔽 Carla 生成的实例以及对应的标注信息。
+
+  hide_static_targets:
+    enabled: true
+    classes: [car, truck, bus, motorcycle, bicycle, pedestrian]
+
   # 按实际加载的地图短名配置。键为完整的 CARLA EnvironmentObject 整数 ID。
   disabled_environment_objects:
     Town10HD:
@@ -161,7 +168,7 @@ annotations:
   max_distance_m: 120.0
 
   ########################## 静态地图对象：补充道路场景中不移动的车辆 ################################
-  # 静态对象没有动态 ActorID，因此保存投影框和三维框，不保存可见实例框。
+  # 控制标注：ture 表示所示类别参与标注，false不参与，但不会禁用 Carla 生成实例。
 
 
 
@@ -179,14 +186,16 @@ annotations:
 
   lidar_fov_filter:
     enabled: true
-    # 第一层几何筛选：目标包围盒至少有一个采样点落入 LiDAR 的量程与视场。
-    # 这里本身不判断遮挡，遮挡/可探测性由下面的 lidar_visibility 继续筛选。
-    bbox_samples_per_axis: 5
+    # 量程和视场内的框体积 / 完整 3D 标注框体积，达到阈值才保留。
+    # 遮挡/可探测性由下面的 lidar_visibility 继续筛选。
+    min_bbox_volume_fraction: 0.85
+    # 每轴网格顶点数，用于近似球面及锥面边界处的相交体积。
+    bbox_samples_per_axis: 9
 
 
 
   camera_fov_filter:
-    enabled: true
+    enabled: false
     # 静态 EnvironmentObject 的硬筛选：3D 包围盒投影必须与 RGB 图像有几何交集。
     # 完全位于相机 FOV 外的静态目标直接丢弃，不写入 labels。
     # 此门槛独立于 bbox2d 是否保存，确保最终目标位于 Camera FOV ∩ LiDAR FOV。
@@ -197,12 +206,12 @@ annotations:
   lidar_visibility:
     enabled: true
     # 动态目标和静态 EnvironmentObject 都必须满足这个真实 LiDAR 点数门槛。
-    min_lidar_points: 30
+    min_lidar_points: 1
 
 
 
   rgb_visibility_filter:
-    enabled: true
+    enabled: false
     # 动态 Actor 还必须在 instance segmentation 中达到真实可见像素门槛。
     # LiDAR 点数门槛由上面的 min_lidar_points 设置。
     # 静态 EnvironmentObject 没有可靠 ActorID 像素归属，因此使用
