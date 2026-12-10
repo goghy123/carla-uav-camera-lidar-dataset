@@ -18,7 +18,8 @@ from vispy.app import use_app
 from vispy.color import get_colormap
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QKeySequence, QShortcut
-from PyQt6.QtWidgets import QMainWindow
+from PyQt6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu,
+                             QPushButton, QSlider, QVBoxLayout, QWidget)
 
 
 ########################## 项目设置：定义数据集目录和共享设置 ################################
@@ -38,6 +39,11 @@ CLASSES = (
     "bicycle",
     "pedestrian",
 )
+
+CLASS_NAMES = dict(car="轿车", van="面包车", truck="卡车", bus="客车", motorcycle="摩托车",
+                   bicycle="自行车", pedestrian="行人")
+BOX_NAMES = dict(visible="可见框", projected="投影框", off="关闭")
+COLOR_NAMES = dict(rgb="RGB 原色", height="高度着色")
 
 CLASS_COLORS = {
     "car": (0.20, 0.55, 1.00, 1.00),
@@ -64,8 +70,8 @@ POINT_COLOR_MODES = ("rgb", "height")
 def parse_args():
     parser = argparse.ArgumentParser(
         description=(
-            "GPU player for UAV RGB + LiDAR + 2D/3D labels, "
-            "with RGB-colorized point cloud."
+            "回放无人机 RGB 图像、LiDAR 点云与二维、三维标注，"
+            "支持 RGB 点云着色。"
         )
     )
 
@@ -73,14 +79,14 @@ def parse_args():
         "--scene",
         type=str,
         required=True,
-        help="Recorded run path, e.g. dataset/Town05_Opt_clear/run_0001 (legacy scene paths also supported).",
+        help="录制航次目录，例如 dataset/Town10HD_clear/run_0007，兼容旧场景目录。",
     )
 
     parser.add_argument(
         "--fps",
         type=float,
         default=15.0,
-        help="Target playback FPS. Default: 15",
+        help="目标回放帧率，默认 15 帧/秒。",
     )
 
     parser.add_argument(
@@ -88,8 +94,8 @@ def parse_args():
         type=float,
         default=80.0,
         help=(
-            "LiDAR visualization cube half-range in meters. "
-            "3D boxes on the right must intersect this cube. Default: 80"
+            "点云显示范围的半边长，单位为米。"
+            "右侧显示与该范围相交的三维框，默认 80。"
         ),
     )
 
@@ -97,54 +103,54 @@ def parse_args():
         "--max-points",
         type=int,
         default=0,
-        help="Maximum displayed LiDAR points. 0 = all.",
+        help="最多显示的点数，0 表示全部。",
     )
 
     parser.add_argument(
         "--point-size",
         type=float,
         default=2.0,
-        help="GPU point size. Default: 2.0",
+        help="点的显示尺寸，默认 2。",
     )
 
     parser.add_argument(
         "--start",
         type=int,
         default=0,
-        help="Start sample index.",
+        help="起始样本位置，从 0 开始。",
     )
 
     parser.add_argument(
         "--prefetch",
         type=int,
         default=8,
-        help="Frames to preload. Default: 8",
+        help="预取帧数，默认 8。",
     )
 
     parser.add_argument(
         "--io-workers",
         type=int,
         default=2,
-        help="Background I/O workers. Default: 2",
+        help="后台读取线程数，默认 2。",
     )
 
     parser.add_argument(
         "--loop",
         action="store_true",
-        help="Loop playback.",
+        help="循环播放。",
     )
 
     parser.add_argument(
         "--vsync",
         action="store_true",
-        help="Enable OpenGL VSync.",
+        help="启用 OpenGL 垂直同步。",
     )
 
     parser.add_argument(
         "--classes",
         nargs="+",
         default=["all"],
-        help="all, or e.g. --classes car truck bus",
+        help="显示的类别，all 表示全部，例如 --classes car truck bus",
     )
 
     parser.add_argument(
@@ -152,8 +158,8 @@ def parse_args():
         type=int,
         default=3,
         help=(
-            "Additional playback-only LiDAR-point threshold. The recorder "
-            "already applies its own hard retention threshold. Default: 3"
+            "回放时显示标注所需的最少框内点数。"
+            "默认 3。"
         ),
     )
 
@@ -162,8 +168,8 @@ def parse_args():
         type=float,
         default=120.0,
         help=(
-            "Maximum saved bbox-center distance for displayed objects. "
-            "Default: 120 m"
+            "显示目标的框中心最大距离。"
+            "默认 120 m。"
         ),
     )
 
@@ -171,7 +177,7 @@ def parse_args():
         "--frustum-depth",
         type=float,
         default=20.0,
-        help="Camera frustum visualization depth in meters. Default: 20",
+        help="相机视锥显示深度，默认 20 m。",
     )
 
     return parser.parse_args()
@@ -196,8 +202,8 @@ def normalize_classes(values):
 
     if unknown:
         raise ValueError(
-            f"Unknown classes: {unknown}. "
-            f"Supported: {', '.join(CLASSES)}"
+            f"未知类别： {unknown}. "
+            f"支持的类别： {', '.join(CLASSES)}"
         )
 
     selected = set(tokens)
@@ -211,34 +217,34 @@ def normalize_classes(values):
 
 def validate_args(args):
     if args.fps <= 0:
-        raise ValueError("--fps must be > 0")
+        raise ValueError("--fps 必须大于 0")
 
     if args.range <= 0:
-        raise ValueError("--range must be > 0")
+        raise ValueError("--range 必须大于 0")
 
     if args.max_points < 0:
-        raise ValueError("--max-points must be >= 0")
+        raise ValueError("--max-points 必须大于或等于 0")
 
     if args.point_size <= 0:
-        raise ValueError("--point-size must be > 0")
+        raise ValueError("--point-size 必须大于 0")
 
     if args.start < 0:
-        raise ValueError("--start must be >= 0")
+        raise ValueError("--start 必须大于或等于 0")
 
     if args.prefetch < 1:
-        raise ValueError("--prefetch must be >= 1")
+        raise ValueError("--prefetch 必须大于或等于 1")
 
     if args.io_workers < 1:
-        raise ValueError("--io-workers must be >= 1")
+        raise ValueError("--io-workers 必须大于或等于 1")
 
     if args.min_lidar_points < 0:
-        raise ValueError("--min-lidar-points must be >= 0")
+        raise ValueError("--min-lidar-points 必须大于或等于 0")
 
     if args.max_object_distance <= 0:
-        raise ValueError("--max-object-distance must be > 0")
+        raise ValueError("--max-object-distance 必须大于 0")
 
     if args.frustum_depth <= 0:
-        raise ValueError("--frustum-depth must be > 0")
+        raise ValueError("--frustum-depth 必须大于 0")
 
     args.classes = normalize_classes(
         args.classes
@@ -257,12 +263,12 @@ def resolve_scene(scene_arg):
 
     if not path.exists():
         raise FileNotFoundError(
-            f"Scene does not exist:\n{path}"
+            f"找不到航次目录\n{path}"
         )
 
     if not path.is_dir():
         raise NotADirectoryError(
-            f"Scene is not a directory:\n{path}"
+            f"航次路径必须为目录\n{path}"
         )
 
     return path
@@ -273,7 +279,7 @@ def load_calibration(scene_dir):
 
     if not path.exists():
         raise FileNotFoundError(
-            f"Missing calibration.json:\n{path}"
+            f"缺少 calibration.json\n{path}"
         )
 
     with open(
@@ -290,7 +296,7 @@ def load_calibration(scene_dir):
 
     if K.shape != (3, 3):
         raise ValueError(
-            f"Invalid K shape: {K.shape}"
+            f"相机内参 K 的形状无效： {K.shape}"
         )
 
     T_camera_cv_from_lidar = np.asarray(
@@ -300,7 +306,7 @@ def load_calibration(scene_dir):
 
     if T_camera_cv_from_lidar.shape != (4, 4):
         raise ValueError(
-            "Invalid T_camera_cv_from_lidar shape: "
+            "相机外参矩阵形状无效： "
             f"{T_camera_cv_from_lidar.shape}"
         )
 
@@ -314,7 +320,7 @@ def load_calibration(scene_dir):
         or len(resolution) != 2
     ):
         raise ValueError(
-            "calibration.json must contain "
+            "calibration.json 应包含 "
             "camera_resolution: [width, height]"
         )
 
@@ -344,7 +350,7 @@ def find_frames(scene_dir):
     ):
         if not path.exists():
             raise FileNotFoundError(
-                f"Missing {name} directory:\n{path}"
+                f"缺少 {name} 目录\n{path}"
             )
 
     rgb = {
@@ -376,7 +382,7 @@ def find_frames(scene_dir):
 
     if not common:
         raise RuntimeError(
-            "No synchronized RGB/LiDAR/label frames found."
+            "没有找到图像、点云、位姿与标注均齐全的帧。"
         )
 
     def sort_key(name):
@@ -397,14 +403,8 @@ def find_frames(scene_dir):
         == len(poses)
         == len(common)
     ):
-        print(
-            "WARNING: RGB/LiDAR/labels/pose counts are not identical."
-        )
-        print("  RGB         :", len(rgb))
-        print("  LiDAR       :", len(lidar))
-        print("  labels      :", len(labels))
-        print("  pose        :", len(poses))
-        print("  synchronized:", len(common))
+        print(f"Frame counts differ: RGB={len(rgb)}, LiDAR={len(lidar)}, "
+              f"labels={len(labels)}, poses={len(poses)}. Playing {len(common)} synchronized frames.")
 
     return [
         {
@@ -437,9 +437,9 @@ def load_lidar(path):
 
     if cloud.size % 4 != 0:
         raise RuntimeError(
-            f"Invalid XYZI BIN:\n"
+            f"XYZI 点云文件无效：\n"
             f"{path}\n"
-            f"float count={cloud.size}"
+            f"浮点数个数={cloud.size}"
         )
 
     return cloud.reshape(-1, 4)
@@ -1576,10 +1576,10 @@ def build_overlays(
             text_lists[
                 cls
             ].append(
-                f"{cls} "
-                f"id={obj.get('actor_id', obj.get('environment_object_id', '?'))} "
-                f"pts={obj.get('num_lidar_points', 0)} "
-                f"rgbpx={obj.get('num_rgb_visible_pixels', '-')}"
+                f"{CLASS_NAMES[cls]} "
+                f"ID {obj.get('actor_id', obj.get('environment_object_id', '?'))} "
+                f"回波 {obj.get('num_lidar_points', 0)} "
+                f"可见像素 {obj['num_rgb_visible_pixels'] if obj.get('num_rgb_visible_pixels') is not None else '—'}"
             )
 
             text_positions[
@@ -1834,7 +1834,7 @@ def load_frame_data(
         text=text,
         text_pos=text_pos,
         stats=stats,
-        flight_status=flight_status(pose),
+        flight_status=flight_status(pose, chinese=True),
     )
 
 
@@ -2002,7 +2002,7 @@ class FramePrefetcher:
     ):
         if self.closed:
             raise RuntimeError(
-                "FramePrefetcher is closed."
+                "帧预取器已关闭。"
             )
 
         self.submit(
@@ -2184,18 +2184,17 @@ class DatasetPlayerWindow(
         ########################## 主窗口：创建界面和画布 ################################
 
         self.setWindowTitle(
-            "UAV RGB + LiDAR Detection Player - RGB Fusion"
+            f"无人机数据集回放 · {Path(self.args.scene).parent.name} / {Path(self.args.scene).name}"
         )
 
-        self.resize(
-            1600,
-            850,
-        )
+        available = self.screen().availableGeometry()
+        self.resize(min(1600, int(available.width() * 0.92)),
+                    min(850, int(available.height() * 0.9)))
 
         self.canvas = (
             scene.SceneCanvas(
                 title=(
-                    "UAV RGB + LiDAR Detection Player"
+                    "无人机数据集回放"
                 ),
                 size=(
                     1600,
@@ -2209,9 +2208,7 @@ class DatasetPlayerWindow(
             )
         )
 
-        self.setCentralWidget(
-            self.canvas.native
-        )
+        self.build_playback_panel()
 
         self.canvas.events.draw.connect(
             self.on_canvas_draw
@@ -2226,40 +2223,10 @@ class DatasetPlayerWindow(
             )
         )
 
-        ########################## 标题：创建图像和点云区域的标题 ################################
-
-        self.rgb_title = scene.Label(
-            "",
-            color="white",
-            font_size=12,
-        )
-
-        self.rgb_title.height_max = 34
-
-        grid.add_widget(
-            self.rgb_title,
-            row=0,
-            col=0,
-        )
-
-        self.pc_title = scene.Label(
-            "",
-            color="white",
-            font_size=12,
-        )
-
-        self.pc_title.height_max = 34
-
-        grid.add_widget(
-            self.pc_title,
-            row=0,
-            col=1,
-        )
-
         ########################## RGB 视图：创建彩色图像显示区域 ################################
 
         self.rgb_view = grid.add_view(
-            row=1,
+            row=0,
             col=0,
             border_color="#3a3f4b",
             bgcolor="black",
@@ -2353,7 +2320,8 @@ class DatasetPlayerWindow(
                     color=CLASS_COLORS[
                         cls
                     ],
-                    font_size=8,
+                    font_size=9,
+                    face="Microsoft YaHei UI",
                     anchor_x="left",
                     anchor_y="bottom",
                     parent=(
@@ -2373,7 +2341,7 @@ class DatasetPlayerWindow(
         ########################## LiDAR 视图：创建点云显示区域 ################################
 
         self.pc_view = grid.add_view(
-            row=1,
+            row=0,
             col=1,
             border_color="#3a3f4b",
             bgcolor="#080a0d",
@@ -2528,23 +2496,6 @@ class DatasetPlayerWindow(
 
         self.reset_pc_camera()
 
-        ########################## 状态：显示当前帧和播放状态 ################################
-
-        self.status_label = scene.Label(
-            "",
-            color="#d8dbe2",
-            font_size=9,
-        )
-
-        self.status_label.height_max = 48
-
-        grid.add_widget(
-            self.status_label,
-            row=2,
-            col=0,
-            col_span=2,
-        )
-
         ########################## 控制：处理键盘和鼠标操作 ################################
 
         self.shortcuts = []
@@ -2635,6 +2586,89 @@ class DatasetPlayerWindow(
         self.frame_pending_draw = True
 
         self.timer.start()
+
+    def build_playback_panel(self):
+        panel = QWidget()
+        panel.setObjectName("playbackPanel")
+        self.setCentralWidget(panel)
+        panel.setStyleSheet("""
+            QWidget#playbackPanel { background: #171d24; }
+            QLabel { color: #e4ebf1; font-size: 10pt; }
+            QLabel[viewTitle="true"] { color: #f4f7fa; font-weight: bold; font-size: 12pt; }
+            QPushButton { background: #303c48; color: #f4f7fa; padding: 5px 12px;
+                          border: 1px solid #607080; border-radius: 4px; }
+            QPushButton:hover { background: #40505e; }
+            QPushButton:focus { border: 2px solid #90caff; }
+            QPushButton:disabled { color: #acb6bf; background: #232c35; }
+        """)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+        headings = QGridLayout()
+        for column, name in enumerate(("RGB 相机", "LiDAR 点云")):
+            title = QLabel(name)
+            title.setProperty("viewTitle", True)
+            headings.addWidget(title, 0, column)
+            headings.setColumnStretch(column, 1)
+        self.rgb_title, self.pc_title = QLabel(), QLabel()
+        for column, label in enumerate((self.rgb_title, self.pc_title)):
+            label.setWordWrap(True)
+            headings.addWidget(label, 1, column)
+        layout.addLayout(headings)
+        layout.addWidget(self.canvas.native, 1)
+
+        controls = QHBoxLayout()
+        layout.addLayout(controls)
+        self.prev_button = QPushButton("上一帧")
+        self.play_button = QPushButton("暂停")
+        self.next_button = QPushButton("下一帧")
+        exit_button = QPushButton("退出")
+        for button, tip, callback in (
+            (self.prev_button, "上一帧（←）", lambda: self.step_frame(-1)),
+            (self.play_button, "暂停、继续或从头重播（空格）", self.toggle_pause),
+            (self.next_button, "下一帧（→）", lambda: self.step_frame(1)),
+            (exit_button, "退出回放（Q / Esc）", self.close),
+        ):
+            button.setToolTip(tip)
+            button.clicked.connect(callback)
+            controls.addWidget(button)
+        self.timeline = QSlider(Qt.Orientation.Horizontal)
+        self.timeline.setAccessibleName("回放进度")
+        self.timeline.setToolTip("拖动以暂停并定位到指定帧")
+        self.timeline.setRange(0, len(self.frames) - 1)
+        self.timeline.setTracking(False)
+        self.timeline.sliderPressed.connect(self.pause_for_seek)
+        self.timeline.valueChanged.connect(self.seek_frame)
+        controls.addWidget(self.timeline, 1)
+        self.position_label = QLabel()
+        controls.addWidget(self.position_label)
+        display = QPushButton("显示选项")
+        self.display_menu = QMenu(display)
+        self.display_menu.aboutToShow.connect(self.populate_display_menu)
+        display.setMenu(self.display_menu)
+        controls.addWidget(display)
+        self.status_label = QLabel()
+        self.flight_label = QLabel()
+        for label in (self.status_label, self.flight_label):
+            label.setWordWrap(True)
+            layout.addWidget(label)
+
+    def populate_display_menu(self):
+        self.display_menu.clear()
+        for title, callback, checked in (
+            (f"二维框：{BOX_NAMES[self.bbox_mode]}（B）", self.toggle_bbox_mode, None),
+            (f"点云：{COLOR_NAMES[self.point_color_mode]}（P）", self.toggle_point_color_mode, None),
+            ("相机投影三维框（C）", self.toggle_rgb_3d, self.show_rgb_3d),
+            ("点云三维框（L）", self.toggle_lidar_3d, self.show_lidar_3d),
+            ("目标文字（T）", self.toggle_text, self.show_text),
+            ("相机视锥（F）", self.toggle_frustum, self.show_frustum),
+            ("重置点云视角（R）", self.reset_pc_camera, None),
+        ):
+            action = self.display_menu.addAction(title)
+            if checked is not None:
+                action.setCheckable(True)
+                action.setChecked(checked)
+            action.triggered.connect(callback)
 
     ########################## 属性：保存窗口和当前帧状态 ################################
 
@@ -2864,63 +2898,31 @@ class DatasetPlayerWindow(
             self.show_frustum
         )
 
-    def update_titles(
-        self
-    ):
-        stats = (
-            self.current_data
-            .stats
-        )
+    def update_titles(self):
+        stats = self.current_data.stats
+        self.rgb_title.setText(
+            f"目标 {stats['kept_objects']} / {stats['raw_objects']}　·　{BOX_NAMES[self.bbox_mode]}"
+            f"　·　三维投影{'开启' if self.show_rgb_3d else '关闭'}")
+        self.pc_title.setText(
+            f"显示 {len(self.current_data.xyz):,} / {self.current_data.original_count:,} 点"
+            f"　·　{COLOR_NAMES[self.point_color_mode]}　·　范围内 {stats['lidar_boxes_in_display_range']} 框"
+            f" / 范围外 {stats['lidar_boxes_outside_display_range']} 框")
 
-        self.rgb_title.text = (
-            f"RGB | Frame "
-            f"{self.frames[self.current_index]['id']} | "
-            f"objects "
-            f"{stats['kept_objects']}/"
-            f"{stats['raw_objects']} | "
-            f"2D {self.bbox_mode} | "
-            f"3D-proj "
-            f"{'ON' if self.show_rgb_3d else 'OFF'}"
-        )
-
-        self.pc_title.text = (
-            f"LiDAR | Frame "
-            f"{self.frames[self.current_index]['id']} | "
-            f"{self.current_data.original_count:,} raw | "
-            f"{len(self.current_data.xyz):,} displayed | "
-            f"color={self.point_color_mode} | "
-            f"3D boxes="
-            f"{stats['lidar_boxes_in_display_range']} | "
-            f"outside-range="
-            f"{stats['lidar_boxes_outside_display_range']}"
-        )
-
-    def update_status_text(
-        self
-    ):
-        if self.ended:
-            state = "END"
-
-        elif self.paused:
-            state = "PAUSED"
-
-        else:
-            state = "PLAYING"
-
-        self.status_label.text = (
-            f"{self.current_index + 1}/"
-            f"{len(self.frames)}"
-            f" | {state}"
-            f" | target {self.args.fps:.1f} FPS"
-            f" | draw {self.actual_fps:.1f} FPS"
-            f" | fetch {self.last_fetch_ms:.2f} ms"
-            f" | submit {self.last_submit_ms:.2f} ms"
-            f" | minPts {self.args.min_lidar_points}"
-            f" | range ±{self.args.range:.0f}m"
-            f" | B 2D | C RGB-3D | L LiDAR-3D"
-            f" | P point-color | F frustum | T text"
-            f"\n{self.current_data.flight_status}"
-        )
+    def update_status_text(self):
+        state = "已结束" if self.ended else "已暂停" if self.paused else "播放中"
+        self.play_button.setText("重播" if self.ended else "继续" if self.paused else "暂停")
+        self.prev_button.setEnabled(self.args.loop or self.current_index > 0)
+        self.next_button.setEnabled(self.args.loop or self.current_index < len(self.frames) - 1)
+        self.timeline.blockSignals(True)
+        self.timeline.setValue(self.current_index)
+        self.timeline.blockSignals(False)
+        self.position_label.setText(f"{self.current_index + 1} / {len(self.frames)}")
+        self.status_label.setText(
+            f"{state}　·　帧号 {self.frames[self.current_index]['id']}　·　"
+            f"目标 {self.args.fps:g} / 实际 {self.actual_fps:.1f} 帧/秒　·　"
+            f"读取 {self.last_fetch_ms:.1f} ms　·　提交 {self.last_submit_ms:.1f} ms　·　"
+            f"最少 {self.args.min_lidar_points} 点　·　范围 ±{self.args.range:g} m")
+        self.flight_label.setText(self.current_data.flight_status)
 
     def update_frame_visuals(
         self,
@@ -3024,17 +3026,21 @@ class DatasetPlayerWindow(
     def step_frame(self, offset):
         if self.closed:
             return
-        self.timer.stop()
-        self.paused = True
-        self.ended = False
         index = self.current_index + offset
         if self.args.loop:
             index %= len(self.frames)
-        if 0 <= index < len(self.frames) and index != self.current_index:
+        self.seek_frame(max(0, min(index, len(self.frames) - 1)))
+
+    def pause_for_seek(self):
+        self.timer.stop()
+        self.paused = True
+        self.ended = False
+        self.update_status_text()
+
+    def seek_frame(self, index):
+        self.pause_for_seek()
+        if index != self.current_index:
             self.show_frame(index)
-        else:
-            self.update_status_text()
-            self.canvas.update()
 
     def show_frame(self, next_index):
         t0 = time.perf_counter()
@@ -3088,7 +3094,7 @@ class DatasetPlayerWindow(
         self
     ):
         if self.ended:
-            return
+            self.seek_frame(0)
 
         self.paused = (
             not self.paused
@@ -3096,17 +3102,11 @@ class DatasetPlayerWindow(
 
         if self.paused:
             self.timer.stop()
-            print(
-                "Playback paused."
-            )
 
         else:
             self.last_present_time = None
             self.frame_pending_draw = False
             self.timer.start()
-            print(
-                "Playback resumed."
-            )
 
         self.update_status_text()
         self.canvas.update()
@@ -3121,11 +3121,6 @@ class DatasetPlayerWindow(
             BBOX_MODES
         )
 
-        print(
-            "2D bbox mode:",
-            self.bbox_mode,
-        )
-
         self.update_overlays()
         self.update_titles()
         self.update_status_text()
@@ -3136,15 +3131,6 @@ class DatasetPlayerWindow(
     ):
         self.show_rgb_3d = (
             not self.show_rgb_3d
-        )
-
-        print(
-            "RGB projected 3D cuboids:",
-            (
-                "ON"
-                if self.show_rgb_3d
-                else "OFF"
-            ),
         )
 
         self.update_overlays()
@@ -3159,15 +3145,6 @@ class DatasetPlayerWindow(
             not self.show_lidar_3d
         )
 
-        print(
-            "LiDAR 3D boxes:",
-            (
-                "ON"
-                if self.show_lidar_3d
-                else "OFF"
-            ),
-        )
-
         self.update_overlays()
         self.update_titles()
         self.update_status_text()
@@ -3178,15 +3155,6 @@ class DatasetPlayerWindow(
     ):
         self.show_text = (
             not self.show_text
-        )
-
-        print(
-            "RGB text:",
-            (
-                "ON"
-                if self.show_text
-                else "OFF"
-            ),
         )
 
         self.update_overlays()
@@ -3201,11 +3169,6 @@ class DatasetPlayerWindow(
             + 1
         ) % len(
             POINT_COLOR_MODES
-        )
-
-        print(
-            "LiDAR point color mode:",
-            self.point_color_mode,
         )
 
         self.cloud_visual.set_data(
@@ -3230,15 +3193,6 @@ class DatasetPlayerWindow(
     ):
         self.show_frustum = (
             not self.show_frustum
-        )
-
-        print(
-            "Camera frustum:",
-            (
-                "ON"
-                if self.show_frustum
-                else "OFF"
-            ),
         )
 
         self.frustum_visual.visible = (
@@ -3298,8 +3252,8 @@ def main():
     ):
         raise ValueError(
             f"--start={args.start}, "
-            f"but only {len(frames)} "
-            f"synchronized frames exist."
+            f"可用同步帧数为 {len(frames)}"
+            f"。"
         )
 
     frames = frames[
@@ -3323,109 +3277,6 @@ def main():
     frustum = raw_lidar_to_display(
         frustum_raw
     )
-
-    print()
-    print("=" * 68)
-    print("VisPy GPU Detection Dataset Player - RGB/LiDAR Fusion")
-    print("=" * 68)
-
-    print("Scene:", scene_dir)
-    print("Frames:", len(frames))
-    print("Target FPS:", args.fps)
-    print("LiDAR display range:", args.range, "m")
-    print("Point display limit:", args.max_points)
-    print("Prefetch:", args.prefetch)
-    print("I/O workers:", args.io_workers)
-    print("VSync:", args.vsync)
-
-    print()
-    print(
-        "Classes:",
-        ", ".join(
-            args.classes
-        ),
-    )
-
-    print(
-        "Min LiDAR points:",
-        args.min_lidar_points,
-    )
-
-    print(
-        "Max object distance:",
-        args.max_object_distance,
-        "m",
-    )
-
-    print(
-        "Camera frustum depth:",
-        args.frustum_depth,
-        "m",
-    )
-
-    if (
-        "carla_server_version"
-        in calibration
-    ):
-        print(
-            "Dataset CARLA version:",
-            calibration[
-                "carla_server_version"
-            ],
-        )
-
-    print()
-    print("Initial display:")
-    print("  2D bbox              : visible")
-    print("  RGB projected 3D     : ON")
-    print("  LiDAR 3D boxes       : ON")
-    print("  LiDAR point colors   : RGB")
-    print("  Camera frustum       : ON")
-    print("  Object text          : ON")
-
-    print()
-    print("Important:")
-    print(
-        "  Right-side 3D boxes are drawn only if their "
-        "LiDAR bbox intersects the current --range cube."
-    )
-    print(
-        "  For each run's recording filters, see annotations in its config.yaml."
-    )
-    print(
-        "  --min-lidar-points is an additional playback-only threshold; "
-        "it never makes an invalid recorded object valid."
-    )
-    print(
-        "  New recordings with the LiDAR FOV filter enabled store the fraction "
-        "of each retained 3D box inside the configured range and field of view."
-    )
-    print(
-        "  Overlay text shows pts=<LiDAR points> and rgbpx=<visible RGB pixels>."
-    )
-    print(
-        "  RGB point coloring uses synchronized RGB + "
-        "T_camera_cv_from_lidar + K."
-    )
-    print(
-        "  LiDAR points outside the camera FOV are shown dark gray."
-    )
-
-    print()
-    print("Controls:")
-    print("  SPACE : pause / resume")
-    print("  Left / Right : pause and step one frame back / forward")
-    print("  B     : visible -> projected -> off 2D bbox")
-    print("  C     : toggle projected 3D cuboids on RGB")
-    print("  L     : toggle LiDAR 3D boxes")
-    print("  P     : RGB <-> height point-cloud coloring")
-    print("  F     : toggle camera frustum")
-    print("  T     : toggle class / actor-id / LiDAR-point text")
-    print("  R     : reset LiDAR camera")
-    print("  Q/ESC : quit")
-
-    print("=" * 68)
-    print()
 
     app = use_app()
     app.create()
