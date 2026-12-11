@@ -1383,7 +1383,7 @@ def spawn_pedestrians(
     return walkers, active_controllers
 
 
-def warmup_traffic(world, fps, warmup_seconds):
+def warmup_traffic(flight, fps, warmup_seconds):
     warmup_seconds = float(warmup_seconds)
 
     if warmup_seconds <= 0:
@@ -1397,7 +1397,7 @@ def warmup_traffic(world, fps, warmup_seconds):
     )
 
     for _ in range(warmup_ticks):
-        world.tick()
+        flight.transit_tick()
 
     print("Traffic warmup complete.")
 
@@ -3710,6 +3710,9 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
 
         ########################## 交通：生成和管理车辆、行人及其控制器 ################################
 
+        route_start = route.pose_at_frame(0)
+        transit_z = flight.takeoff_to_hover(route_start)
+
         allowed_classes = set(
             ann_cfg.get(
                 "classes",
@@ -3750,7 +3753,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
         )
 
         warmup_traffic(
-            world,
+            flight,
             FPS,
             traffic_cfg.get(
                 "warmup_seconds",
@@ -3798,8 +3801,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
 
         ########################## 初始 UAV：放置无人机并设置姿态 ################################
 
-        initial_uav = route.pose_at_frame(0)
-        flight.start(initial_uav)
+        flight.approach_route_start(route_start, transit_z)
         mount = {"attach_to": flight.actor, "attachment_type": carla.AttachmentType.Rigid}
         initial_uav = carla.Transform()
 
@@ -4341,7 +4343,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
         metadata["drone_actor_id"] = flight.actor.id
         metadata["carla_to_airsim_ned_offset_m"] = flight.ned_offset.tolist()
         metadata["flight_clock"] = "airsim_frozen_before_sensor_tick"
-        metadata["capture_start"] = flight.begin_capture(route.pose_at_frame(0))
+        metadata["capture_start"] = flight.begin_capture(route_start)
         metadata["clock_preroll_frames"] = []
         metadata["clock_quality"] = dict(limit_ms=flight.CLOCK_WARNING_NS/1e6, over_limit_samples=0,
                                          max_raw_ms=0., max_mapped_ms=0.)

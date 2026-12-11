@@ -61,7 +61,7 @@ class CarlaAirFlight:
     def state(self):
         return self.client.getMultirotorState(vehicle_name=self.vehicle_name)
 
-    def start(self, reference):
+    def takeoff_to_hover(self, reference):
         state = self.state()
         if state.landed_state != self.airsim.LandedState.Landed:
             raise RuntimeError("Start CarlaAir recording with the drone on the ground")
@@ -79,13 +79,16 @@ class CarlaAirFlight:
 
         target = xyz(reference.location)
         transit_z = max(spawn[2], target[2]) + self.transit_height
+        self.fly_to(np.array([spawn[0], spawn[1], transit_z]), reference.rotation.yaw)
+        self.client.hoverAsync(vehicle_name=self.vehicle_name)
+        print(f"UAV holding above spawn at world z={transit_z:.1f} m before traffic generation.")
+        return transit_z
+
+    def approach_route_start(self, reference, transit_z):
+        target = xyz(reference.location)
         yaw = reference.rotation.yaw
-        for position in (
-            (spawn[0], spawn[1], transit_z),
-            (target[0], target[1], transit_z),
-            target,
-        ):
-            self.fly_to(np.asarray(position), yaw)
+        self.fly_to(np.array([target[0], target[1], transit_z]), yaw)
+        self.fly_to(target, yaw)
         self.previous_reference = target
         print(f"CarlaAir drone Actor {self.actor.id}; NED offset {self.ned_offset.tolist()}")
 
