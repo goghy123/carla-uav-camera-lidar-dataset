@@ -161,17 +161,18 @@ function layout() {
   const compact=matchMedia("(max-width:800px), (max-height:560px), (orientation:portrait)").matches;
   const margin=compact ? 0 : clamp(height+450-width,0,170);
   const available=Math.max(80,width-(compact?(width>800?64:24):340));
-  const tall=compact && height>width+150;
+  const top=compact ? (routeDraft?.original?Math.min(214,height*.46):Math.min(162,height*.34)) : 0;
+  const bottom=compact ? Math.min(60,height*.12) : 0;
   scale=zoom*Math.min(available/(map.right-map.left),
-    Math.max(80,height-(tall?220:compact?94:58))/(map.top-map.bottom));
-  return [width/2+margin/2, height/2+(tall?-34:compact?20:0)];
+    Math.max(80,height-(compact?top+bottom:58))/(map.top-map.bottom));
+  return [width/2+margin/2, (height+top-bottom)/2];
 }
 function world(px,py) {
   const [cx,cy]=layout();
   return [x+(px-cx)/scale, y-(py-cy)/scale];
 }
 function requestDraw() {
-  $("tip").hidden=true;
+  if (drag || !cursor) $("tip").hidden=true;
   if (!frame) frame=requestAnimationFrame(draw);
 }
 function stroke(path,color,size) {
@@ -191,9 +192,9 @@ function draw() {
   if (pin) {
     marker.style.left=(cx+(pin[0]-x)*scale)+"px";
     marker.style.top=(cy-(pin[1]-y)*scale)+"px";
-  } else if (cursor) {
-    showCoordinates(world(...cursor));
   }
+  if (cursor && !drag) inspect(...cursor);
+  else if (cursor && !pin) showCoordinates(world(...cursor));
   const ratio=devicePixelRatio;
   ctx.setTransform(1,0,0,1,0,0);
   ctx.clearRect(0,0,canvas.width,canvas.height);
@@ -204,7 +205,10 @@ function draw() {
   $("scale").style.width=unit*scale+"px";
   $("scale").textContent=unit>=1000 ? unit/1000+" km" : unit<1 ? Math.round(unit*100)+" cm" : unit+" m";
   if (!lines) drawImagery(l,b,r,a);
-  if (!selected.size) return;
+  if (selected.size) drawRoads(l,b,r,a);
+  if (routeDraft || $("showRoute").checked) drawRoute(cx,cy);
+}
+function drawRoads(l,b,r,a) {
   if (!lines) {
     ctx.fillStyle="#fff9e970";
     ctx.fillRect(l,b,r-l,a-b);
@@ -230,6 +234,90 @@ function draw() {
     }
     i=end;
   }
+}
+
+function plannedLine(samples) {
+  const path=new Path2D();
+  for (const [i,[u,v]] of samples.entries()) {
+    if (i) path.lineTo(u,-v);
+    else path.moveTo(u,-v);
+  }
+  return path;
+}
+function drawDirections(cx,cy,points) {
+  const segments=routeDraft?.segments || [savedRoute?.planned_path || []];
+  const spacing=95;
+  let next=spacing/2;
+  for (const segment of segments) {
+    for (let i=1;i<segment.length;i++) {
+      const [u,v]=segment[i-1], [a,b]=segment[i];
+      const dx=a-u, dy=b-v, length=Math.hypot(dx,dy)*scale;
+      if (!length) continue;
+      for (;next<=length;next+=spacing) {
+        const px=u+dx*next/length, py=v+dy*next/length;
+        const sx=cx+(px-x)*scale, sy=cy+(py+y)*scale;
+        if (sx<0 || sx>width || sy<0 || sy>height ||
+            points.some(p=>Math.hypot(p.x-px,p.y-py)*scale<24)) continue;
+        ctx.save();
+        ctx.translate(sx,sy);
+        ctx.rotate(Math.atan2(dy,dx));
+        ctx.beginPath();
+        ctx.moveTo(6,0); ctx.lineTo(-5,-4.5); ctx.lineTo(-3,0); ctx.lineTo(-5,4.5);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.fill();
+        ctx.restore();
+      }
+      next-=length;
+    }
+  }
+}
+function drawRoute(cx,cy) {
+  const points=routeDraft?.points || routePoints;
+  const path=routeDraft?.path || routePath, color="#b51654";
+  stroke(path,"#fff9e9",lines?4.5:5.5);
+  stroke(path,color,lines?2.2:2.8);
+  // Keep stars and sequence numbers upright at a fixed screen size.
+  ctx.save();
+  ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+  ctx.fillStyle=color;
+  ctx.strokeStyle="#fff9e9";
+  ctx.lineWidth=3;
+  drawDirections(cx,cy,points);
+  ctx.font="bold 14px Segoe UI, sans-serif";
+  const labels=new Map();
+  for (const [i,{x:u,y:v}] of points.entries()) {
+    const moving=drag?.anchor===i && drag.moved;
+    const px=moving?drag.cursor[0]:cx+(u-x)*scale, py=moving?drag.cursor[1]:cy+(v+y)*scale;
+    if (routeDraft?.original && routeDraft.index===i) {
+      ctx.beginPath();
+      ctx.arc(px,py,14,0,2*Math.PI);
+      ctx.stroke();
+      ctx.save();
+      ctx.strokeStyle=color;
+      ctx.lineWidth=1.75;
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.beginPath();
+    for (let j=0;j<10;j++) {
+      const angle=Math.PI*j/5, radius=j%2?4.5:11;
+      ctx.lineTo(px+radius*Math.sin(angle),py-radius*Math.cos(angle));
+    }
+    ctx.closePath();
+    ctx.stroke();
+    ctx.fill();
+    const id=px+","+py;
+    if (!labels.has(id)) labels.set(id,{px,py,numbers:[]});
+    labels.get(id).numbers.push(i+1);
+  }
+  for (const {px,py,numbers} of labels.values()) {
+    const label=numbers.join("/");
+    const offset=routeDraft?.original && numbers.includes(routeDraft.index+1)?15:9;
+    ctx.strokeText(label,px+offset,py-6);
+    ctx.fillText(label,px+offset,py-6);
+  }
+  ctx.restore();
 }
 
 // Distance is measured to the road footprint. Never snap the reported XY to a lane.
@@ -291,7 +379,7 @@ function setPin(point,keepRoad=false) {
   }
   road.hidden=!road.options.length;
   $("guide").hidden=!road.hidden;
-  $("guide").textContent=pin?"仅平面坐标":"点击地图固定坐标";
+  $("guide").textContent=routeDraft?.original?"拖动星标调整锚点":routeDraft?"点击地图添加锚点":pin?"仅平面坐标":"点击地图固定坐标";
   $("positionMode").textContent=pin?"已固定":"指针位置";
   $("location").classList.toggle("pinned",!!pin);
   $("clear").disabled=$("copy").disabled=!pin;
@@ -328,18 +416,41 @@ $("copy").onclick=async()=>{
 document.addEventListener("keydown",e=>{
   if (e.key==="Escape" && pin) setPin(null);
 });
+function anchorTip(index) {
+  const points=routeDraft?.points || routePoints;
+  const {x,y}=points[index];
+  const rows=[];
+  // The same star can represent multiple visits at different distances.
+  points.forEach((p,i)=>{
+    if (p.x!==x || p.y!==y) return;
+    const distance=anchorMeters[i];
+    const z=Number.isFinite(p.z)?p.z.toFixed(3):"—";
+    rows.push("锚点 "+(i+1)+"　·　累计里程 "+(distance==null?"—":distance.toFixed(1)+" m"),
+              "CARLA (m)　X "+x.toFixed(3)+"　Y "+y.toFixed(3)+"　Z "+z);
+  });
+  return rows.join("\n");
+}
 function inspect(px,py) {
   cursor=[px,py];
   const point=world(px,py);
   if (!pin) showCoordinates(point);
-  const hit=roadsAt(point,6/scale)[0];
+  const index=anchorAt(point);
+  canvas.style.cursor=index!==undefined && canDragAnchor()?"grab":"";
   const tip=$("tip");
-  tip.hidden=!hit;
-  if (hit) {
+  if (index!==undefined) {
+    tip.textContent=anchorTip(index);
+  } else {
+    const hit=roadsAt(point,6/scale)[0];
+    if (!hit) {
+      tip.hidden=true;
+      return;
+    }
     tip.textContent=styles[hit.kind][0]+"   ·   道路 "+hit.id+"\n高程 "+hit.z.toFixed(2)+" m　纵坡 "+hit.grade.toFixed(2)+"%";
-    tip.style.left=Math.max(0,Math.min(px+16,width-tip.offsetWidth-8))+"px";
-    tip.style.top=(py+tip.offsetHeight+20>height ? py-tip.offsetHeight-12 : py+16)+"px";
   }
+  tip.hidden=false;
+  const w=tip.offsetWidth, h=tip.offsetHeight;
+  tip.style.left=Math.max(8,px+w+24>width?px-w-16:px+16)+"px";
+  tip.style.top=Math.max(8,py+h+24>height?py-h-16:py+16)+"px";
 }
 function magnify(factor,px,py) {
   if (!map) return;
@@ -351,6 +462,9 @@ function magnify(factor,px,py) {
   requestDraw();
 }
 function updateFilters() {
+  $("all").checked=selected.size===kinds.length;
+  $("all").indeterminate=selected.size>0 && selected.size<kinds.length;
+  $("all").parentElement.title=$("all").checked?"全不选":"全选";
   for (const button of $("filters").children) {
     const kind=button.dataset.kind, shown=selected.has(kind);
     button.setAttribute("aria-pressed",shown);
@@ -385,8 +499,7 @@ for (const [kind,[name,color]] of Object.entries(styles)) {
   };
   $("filters").append(button);
 }
-$("all").onclick=()=>setFilters(kinds);
-$("none").onclick=()=>setFilters([]);
+$("all").onchange=()=>setFilters($("all").checked?kinds:[]);
 $("plan").onclick=()=>{
   if (key) return setMode(false);
   pendingPlan=true;
@@ -405,10 +518,28 @@ canvas.onwheel=e=>{
   e.preventDefault();
   magnify(Math.exp(-clamp(e.deltaY,-200,200)*.0025),e.offsetX,e.offsetY);
 };
+function canDragAnchor() {
+  return routeDraft?.original && !routeDraft.pending && !routeDraft.saving && !routeDraft.inserting;
+}
+function anchorAt([u,v],distance=14) {
+  if (!routeDraft && !$("showRoute").checked) return;
+  const points=routeDraft?.points || routePoints;
+  let hit;
+  points.forEach((p,i)=>{
+    const d=Math.hypot(p.x-u,p.y+v)*scale;
+    if (d<distance || (d===distance && i===routeDraft?.index)) {
+      hit=i;
+      distance=d;
+    }
+  });
+  return hit;
+}
 canvas.onpointerdown=e=>{
   if (!map || !e.isPrimary || e.button!==0) return;
   canvas.setPointerCapture(e.pointerId);
   drag=[e.offsetX,e.offsetY,x,y];
+  if (canDragAnchor()) drag.anchor=anchorAt(world(e.offsetX,e.offsetY),e.pointerType==="touch"?22:14);
+  if (drag.anchor!==undefined) selectAnchor(drag.anchor);
 };
 canvas.onpointermove=e=>{
   if (!map || !e.isPrimary) return;
@@ -416,16 +547,28 @@ canvas.onpointermove=e=>{
   if (!drag.moved && Math.hypot(e.offsetX-drag[0],e.offsetY-drag[1])<4) return;
   drag.moved=true;
   cursor=[e.offsetX,e.offsetY];
+  if (drag.anchor!==undefined) {
+    drag.cursor=cursor;
+    requestDraw();
+    return;
+  }
   x=drag[2]-(e.offsetX-drag[0])/scale;
   y=drag[3]+(e.offsetY-drag[1])/scale;
   requestDraw();
 };
 canvas.onpointerup=e=>{
+  if (drag?.anchor!==undefined && e.isPrimary) {
+    const {anchor,moved}=drag;
+    drag=null;
+    if (moved) modifyAnchor("move",anchor,world(e.offsetX,e.offsetY));
+    requestDraw();
+    return;
+  }
   if (drag && !drag.moved && e.isPrimary && Math.hypot(e.offsetX-drag[0],e.offsetY-drag[1])<4)
-    setPin(world(e.offsetX,e.offsetY));
+    pickPoint(world(e.offsetX,e.offsetY));
   if (e.isPrimary) drag=null;
 };
-canvas.onlostpointercapture=()=>{drag=null};
+canvas.onlostpointercapture=()=>{drag=null; requestDraw();};
 canvas.onpointerleave=()=>{
   cursor=null;
   $("tip").hidden=true;
@@ -433,8 +576,14 @@ canvas.onpointerleave=()=>{
 };
 canvas.onkeydown=e=>{
   if (!map) return;
+  if (routeDraft?.original) {
+    if (e.key==="Delete") return $("deleteAnchor").click();
+    if (e.key==="Escape") return selectAnchor(routeDraft.index);
+    if (e.key==="Enter" && !routeDraft.inserting)
+      return modifyAnchor("move",routeDraft.index,[x,y]);
+  }
   switch (e.key) {
-    case "Enter": setPin([x,y]); break;
+    case "Enter": pickPoint([x,y]); break;
     case "Home": reset(); break;
     case "+": case "=": magnify(1.6); break;
     case "-": magnify(1/1.6); break;
@@ -446,6 +595,371 @@ canvas.onkeydown=e=>{
   }
   e.preventDefault();
   requestDraw();
+};
+
+let routeDirectory="", routeInfo, routeDraft, routePoints=[], routeRequest=0;
+let routePath=new Path2D(), sampleCount=0, savedRoute, anchorMeters=[];
+function resetRoute() {
+  savedRoute=null;
+  $("editRoute").disabled=true;
+  routePoints=[];
+  routePath=new Path2D();
+  sampleCount=0;
+}
+function routeApi(action, data={}) {
+  return post("/routes"+action,{path:map.path,...data});
+}
+// Segments are immutable and shared with undo history. Match the collector's XY distance.
+const routeLengths=new WeakMap();
+function lengthXY(points) {
+  if (routeLengths.has(points)) return routeLengths.get(points);
+  let meters=0;
+  for (let i=1;i<points.length;i++) {
+    const [a,b]=points[i-1], [u,v]=points[i];
+    meters+=Math.hypot(u-a,v-b);
+  }
+  routeLengths.set(points,meters);
+  return meters;
+}
+function routeStatus(message) {
+  $("routeLength").hidden=!routeDraft && !savedRoute;
+  const segments=routeDraft?.segments ?? savedRoute?.segments;
+  anchorMeters=[0];
+  for (const segment of segments || []) anchorMeters.push(anchorMeters.at(-1)+lengthXY(segment));
+  const meters=segments ? anchorMeters.at(-1) : sampleCount>=2 ? lengthXY(savedRoute.planned_path) : null;
+  $("routeMeters").value=meters===null?"—":meters.toFixed(1)+" m";
+  const visible=routeDraft || $("showRoute").checked;
+  $("routeStatus").classList.toggle("active",!!visible && !message);
+  const count=routeDraft?.points.length ?? routePoints.length;
+  const samples=routeDraft
+    ? routeDraft.segments.reduce((n,segment,i)=>n+segment.length-(i?1:0),0)
+    : sampleCount;
+  $("routeStatus").textContent=message || (visible && (routeDraft || count || samples)
+    ? count+" 个锚点 · "+(samples>=2?samples+" 个路径点":routeDraft?"至少 2 个":"缺少规划路径") : "");
+  requestDraw();
+}
+async function readRoute() {
+  const name=$("routeList").value, request=++routeRequest;
+  resetRoute();
+  $("routeError").textContent="";
+  routeStatus(name?"正在读取路线…":"当前文件夹没有路线");
+  if (!name) return;
+  try {
+    const data=await routeApi("/read",{directory:routeDirectory,name});
+    if (request!==routeRequest) return;
+    savedRoute=data;
+    savedRoute.segments=splitRoute(data);
+    routePoints=data.anchors;
+    $("editRoute").disabled=false;
+    routePath=plannedLine(data.planned_path);
+    sampleCount=data.planned_path.length;
+    routeStatus();
+  } catch (e) {
+    if (request!==routeRequest) return;
+    routeStatus();
+    $("routeError").textContent=e.message;
+  }
+}
+async function loadRoutes(directory="",name="") {
+  const request=++routeRequest, list=$("routeList");
+  resetRoute();
+  routeInfo=null;
+  $("routes").hidden=false;
+  $("routeError").textContent="";
+  $("newRoute").disabled=$("showRoute").disabled=list.disabled=true;
+  list.replaceChildren(new Option("读取中…",""));
+  routeStatus();
+  try {
+    const info=await routeApi("",{directory});
+    if (request!==routeRequest) return;
+    routeInfo=info;
+    routeDirectory=info.directory===info.default?"":info.directory;
+    $("defaultFolder").hidden=!routeDirectory;
+    $("routeFolder").title="选择路线文件夹 · "+info.directory;
+    $("newRoute").disabled=false;
+    list.replaceChildren(...info.names.map(n=>new Option(n,n)));
+    if (!info.names.length) list.add(new Option("暂无路线",""));
+    if (info.names.includes(name)) list.value=name;
+    $("showRoute").disabled=list.disabled=!info.names.length;
+    await readRoute();
+  } catch (e) {
+    if (request!==routeRequest) return;
+    list.replaceChildren(new Option("读取失败",""));
+    $("defaultFolder").hidden=false;
+    $("routeError").textContent=e.message;
+  }
+}
+$("showRoute").onchange=()=>routeStatus();
+$("routeList").onchange=()=>{
+  $("showRoute").checked=true;
+  readRoute();
+};
+$("routeFolder").onclick=async()=>{
+  const current=map;
+  try {
+    const directory=await post("/choose",{kind:"routes",directory:routeInfo?.directory || ""});
+    if (!directory || current!==map || routeDraft) return;
+    $("showRoute").checked=true;
+    loadRoutes(directory);
+  } catch (e) { $("routeError").textContent=e.message; }
+};
+$("defaultFolder").onclick=()=>loadRoutes();
+
+function splitRoute({anchors,planned_path:samples}) {
+  const segments=[];
+  let start=0;
+  const matches=(p,a)=>p && p[0]===a.x && p[1]===a.y && (a.z==null || p[2]==null || p[2]===a.z);
+  if (anchors.length<2 || !matches(samples[0],anchors[0])) return null;
+  for (let i=1;i<anchors.length;i++) {
+    // Search forward, including when the route visits the same location twice.
+    let end=i===anchors.length-1?samples.length-1:start+1;
+    while (end<samples.length && !matches(samples[end],anchors[i])) end++;
+    if (end>=samples.length || end<=start) return null;
+    segments.push(samples.slice(start,end+1));
+    start=end;
+  }
+  return segments;
+}
+function rebuildLine() {
+  routeDraft.path=new Path2D();
+  for (const segment of routeDraft.segments) routeDraft.path.addPath(plannedLine(segment));
+}
+function editRoute(edit,original=null) {
+  if (original && (!original.segments || original.planned_path.some(p=>p[2]==null) ||
+      original.anchors.some(a=>a.z==null || a.road_id==null || a.lane_id==null || a.section_id==null || a.s==null)))
+    throw Error("原路线缺少完整车道信息或锚点与三维路径不匹配，无法编辑");
+  const segments=original?original.segments:[];
+  routeRequest++;
+  routeDraft=edit?{original,points:original?.anchors.slice() || [],segments,history:[],index:0,
+                   path:new Path2D(),pending:0,revision:0,
+                   queue:Promise.resolve(),saving:false,valid:false}:null;
+  $("routePicker").hidden=edit;
+  $("routeEditor").hidden=!edit;
+  for (const id of ["paths","mapList","refresh"]) $(id).disabled=edit;
+  $("routeError").textContent="";
+  setPin(null);
+  canvas.style.cursor="";
+  if (edit) {
+    $("editTitle").textContent=original?"编辑 "+$("routeList").value:"新建路线";
+    $("anchorTools").hidden=$("saveMode").hidden=!original;
+    $("saveMode").value="copy";
+    $("undoPoint").textContent=original?"撤销修改":"撤销上一点";
+    $("editHint").textContent="点击吸附到驾驶车道，从第二点起沿路规划。";
+    if (original) {
+      rebuildLine();
+      selectAnchor(0);
+    }
+    $("routeName").value=routeInfo.next;
+    if (original) $("anchorList").focus();
+    else $("routeName").select();
+    validateName();
+  } else {
+    $("newRoute").focus();
+  }
+  routeStatus();
+}
+function editControls() {
+  const {points,pending,saving,valid,original,index,history}=routeDraft;
+  const busy=saving || !!pending;
+  $("undoPoint").disabled=$("undoAll").disabled=busy || !(original?history.length:points.length);
+  $("saveRoute").disabled=saving || !!pending || !valid || points.length<2;
+  $("cancelRoute").disabled=$("saveMode").disabled=saving;
+  $("routeName").disabled=saving || overwriteMode();
+  $("saveRoute").textContent=overwriteMode()?"覆盖保存":original?"另存为新路线":"保存路线";
+  $("anchorList").disabled=busy;
+  $("insertAnchor").disabled=busy || index===points.length-1;
+  $("deleteAnchor").disabled=busy || points.length<=2 || !!routeDraft.inserting;
+  routeStatus(saving?"正在保存路线…":pending?(points.length?"正在规划路径…":"正在匹配驾驶车道…"):"");
+}
+function overwriteMode() {
+  return routeDraft?.original && $("saveMode").value==="overwrite";
+}
+async function validateName() {
+  const current=routeDraft, name=$("routeName").value;
+  if (overwriteMode()) {
+    current.valid=true;
+    $("routeError").textContent="";
+    editControls();
+    return;
+  }
+  current.valid=false;
+  editControls();
+  try {
+    await routeApi("/check",{name});
+    if (current!==routeDraft || overwriteMode() || name!==$("routeName").value) return;
+    current.valid=true;
+    $("routeError").textContent="";
+  } catch (e) {
+    if (current!==routeDraft || overwriteMode() || name!==$("routeName").value) return;
+    $("routeError").textContent=e.message;
+  }
+  editControls();
+}
+$("routeName").oninput=validateName;
+$("saveMode").onchange=()=>{
+  if (overwriteMode()) routeDraft.copyName=$("routeName").value;
+  $("routeName").value=overwriteMode()?$("routeList").value:routeDraft.copyName;
+  validateName();
+};
+async function startRoute(original) {
+  const current=routeInfo;
+  $("newRoute").disabled=$("editRoute").disabled=true;
+  try {
+    // A different tab or the CLI may have saved another version meanwhile.
+    const info=await routeApi("");
+    if (current!==routeInfo || $("routes").hidden || (original && original!==savedRoute)) return;
+    routeInfo.next=info.next;
+    editRoute(true,original);
+  } catch (e) { $("routeError").textContent=e.message; }
+  finally {
+    if (current===routeInfo) {
+      $("newRoute").disabled=false;
+      $("editRoute").disabled=!savedRoute;
+    }
+  }
+}
+$("newRoute").onclick=()=>startRoute(null);
+$("editRoute").onclick=()=>startRoute(savedRoute);
+$("cancelRoute").onclick=()=>{
+  if ((routeDraft.original?routeDraft.history.length:routeDraft.points.length) &&
+      !confirm("放弃未保存的修改？")) return;
+  editRoute(false);
+  readRoute();
+};
+function selectAnchor(index,inserting=false) {
+  const draft=routeDraft;
+  draft.index=index;
+  draft.inserting=inserting;
+  const list=$("anchorList");
+  if (list.length!==draft.points.length)
+    list.replaceChildren(...draft.points.map((_,i)=>new Option("锚点 "+(i+1),i)));
+  list.selectedIndex=index;
+  $("insertAnchor").setAttribute("aria-pressed",inserting);
+  $("insertAnchor").textContent=inserting?"退出":"插入";
+  $("guide").textContent=inserting?"点击地图插入锚点":"拖动星标调整锚点";
+  $("editHint").textContent=inserting
+    ?"点击地图，在 "+(index+1)+" 和 "+(index+2)+" 之间插入锚点。"
+    :index===draft.points.length-1?"拖动星标移位。要插入新点，请先选前一个锚点。"
+    :"拖动星标移位，或在 "+(index+1)+" 和 "+(index+2)+" 之间插入。";
+  editControls();
+}
+$("anchorList").onchange=e=>selectAnchor(e.target.selectedIndex);
+$("insertAnchor").onclick=()=>selectAnchor(routeDraft.index,!routeDraft.inserting);
+$("deleteAnchor").onclick=()=>modifyAnchor("delete",routeDraft.index);
+
+async function modifyAnchor(action,i,point) {
+  const draft=routeDraft;
+  if (!draft?.original || draft.pending || draft.saving || (point && !inMap(point))) return;
+  const {points,segments,index,version}=draft;
+  const inserting=action==="insert", deleting=action==="delete";
+  if (deleting && points.length<=2) return;
+  const previous=points[i-1], following=points[inserting?i:i+1];
+  const first=Math.max(0,i-1);
+  const remove=inserting?1:Number(!!previous)+Number(!!following);
+  draft.pending++;
+  editControls();
+  try {
+    // Deleting an endpoint needs no replacement segment.
+    let result={segments:[],version};
+    if (!deleting || (previous && following)) {
+      const input={previous,following,version,bridge:deleting};
+      if (point) {
+        const hits=roadsAt(point,.1,true);
+        const road=hits.find(h=>!inserting && Number(h.id)===points[i].road_id) || hits[0];
+        Object.assign(input,{x:point[0],y:-point[1],z:road?.z ?? 0});
+      }
+      result=await routeApi("/snap",input);
+    }
+    if (draft!==routeDraft) return;
+    // Keep the old arrays for undo. Untouched segments are shared, never re-planned.
+    const nextPoints=points.slice(), nextSegments=segments.slice();
+    nextPoints.splice(i,inserting?0:1,...(deleting?[]:[result.anchor]));
+    nextSegments.splice(first,remove,...result.segments);
+    if (nextSegments.length!==nextPoints.length-1) throw Error("路径段不完整，未应用修改");
+    draft.history.push({points,segments,index,version});
+    Object.assign(draft,{points:nextPoints,segments:nextSegments,version:result.version});
+    rebuildLine();
+    selectAnchor(Math.min(i,nextPoints.length-1));
+    if (draft.valid) $("routeError").textContent="";
+  } catch (e) {
+    if (draft===routeDraft) $("routeError").textContent=e.message;
+  } finally {
+    draft.pending--;
+    if (draft===routeDraft) editControls();
+  }
+}
+function pickPoint(point) {
+  if (!routeDraft) return setPin(point);
+  if (routeDraft.saving || !inMap(point)) return;
+  if (routeDraft.original) {
+    if (routeDraft.inserting) modifyAnchor("insert",routeDraft.index+1,point);
+    return;
+  }
+  const current=routeDraft, revision=current.revision, [u,v]=point;
+  const z=roadsAt(point,.1,true)[0]?.z ?? 0;
+  current.pending++;
+  editControls();
+  // Only commit a point with its incoming segment. Drop queued clicks after a failure.
+  current.queue=current.queue.then(async()=>{
+    try {
+      if (routeDraft!==current || revision!==current.revision) return;
+      const previous=current.points.at(-1);
+      const result=await routeApi("/snap",{x:u,y:-v,z,previous,version:current.version});
+      if (routeDraft!==current) return;
+      if (previous) {
+        const [segment]=result.segments;
+        if (segment.length<2) throw Error("未生成有效路径，请重新选点");
+        current.path.addPath(plannedLine(segment));
+        current.segments.push(segment);
+      }
+      current.version=result.version;
+      current.points.push(result.anchor);
+      if (current.valid) $("routeError").textContent="";
+    } catch (e) {
+      current.revision++;
+      if (routeDraft===current) $("routeError").textContent=e.message;
+    } finally {
+      current.pending--;
+      if (routeDraft===current) editControls();
+    }
+  });
+}
+function undoPoints(count) {
+  if (routeDraft.original) {
+    const snapshot=routeDraft.history.splice(-count)[0];
+    Object.assign(routeDraft,snapshot);
+    selectAnchor(snapshot.index);
+  } else {
+    routeDraft.points.length-=count;
+    routeDraft.segments.length=Math.max(0,routeDraft.points.length-1);
+  }
+  rebuildLine();
+  if (!routeDraft.points.length) routeDraft.version=undefined;
+  if (routeDraft.valid) $("routeError").textContent="";
+  editControls();
+}
+$("undoPoint").onclick=()=>undoPoints(1);
+$("undoAll").onclick=()=>undoPoints(routeDraft.original?routeDraft.history.length:routeDraft.points.length);
+$("saveRoute").onclick=async()=>{
+  if ($("saveRoute").disabled) return;
+  const overwrite=overwriteMode()?routeDraft.original.digest:null;
+  if (overwrite && !confirm("确认覆盖 "+routeInfo.directory+"/"+$("routeList").value+".yaml？")) return;
+  routeDraft.saving=true;
+  $("routeError").textContent="";
+  editControls();
+  try {
+    const saved=await routeApi("/save",{name:$("routeName").value,overwrite,directory:routeDirectory,anchors:routeDraft.points,
+                                         segments:routeDraft.segments,version:routeDraft.version});
+    routeDraft.saving=false;
+    editControls();
+    editRoute(false);
+    $("showRoute").checked=true;
+    loadRoutes(overwrite?routeDirectory:"",saved.name);
+  } catch (e) {
+    routeDraft.saving=false;
+    $("routeError").textContent="保存失败，已保留锚点。"+e.message;
+    editControls();
+  }
 };
 
 const sources=[null,null];
@@ -506,6 +1020,7 @@ function listMaps() {
 }
 async function loadMap(path) {
   const note=$("note"), list=$("mapList");
+  $("routes").hidden=true;
   $("refresh").disabled=list.disabled=$("paths").disabled=true;
   note.className="";
   note.hidden=false;
@@ -532,7 +1047,10 @@ async function loadMap(path) {
       b.querySelector("small").textContent=map.km[b.dataset.kind].toFixed(2)+" km";
     if (shouldFit) reset();
     note.hidden=true;
+    if (changed) routeDirectory="";
+    loadRoutes(routeDirectory,changed?"":$("routeList").value);
   } catch (err) {
+    $("routes").hidden=!map;
     if ($("settings").open) {
       note.hidden=true;
       throw err;

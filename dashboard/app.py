@@ -16,6 +16,7 @@ from geometry import discover_runs
 from statistics_crop import analyze
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent / "scripts"))
 
 
 def encode(data):
@@ -79,7 +80,9 @@ class Handler(BaseHTTPRequestHandler):
         streaming = False
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= 1024 * 1024:
+            # Saving includes the previewed XYZ samples for every segment.
+            limit_mb = 16 if self.path == "/routes/save" else 1
+            if not 0 < length <= limit_mb * 1024 * 1024:
                 raise ValueError("请求长度无效")
             data = json.loads(self.rfile.read(length))
             if self.path == "/maps/initial":
@@ -90,12 +93,18 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/maps":
                 self.reply(encode(maps.catalog(data.get("path", ""), data.get("custom", False))))
             elif self.path == "/map":
-                self.reply(encode(maps.load(data["path"])))
+                result = maps.load(data["path"])
+                self.server.map_paths.add(result["path"])
+                self.reply(encode(result))
+            elif self.path in ("/routes", "/routes/read", "/routes/check", "/routes/snap", "/routes/save"):
+                if data["path"] not in self.server.map_paths:
+                    raise ValueError("请重新加载地图")
+                self.reply(encode(maps.route_request(Path(data["path"]), self.path, data)))
             elif self.path == "/imagery":
                 self.reply(encode(imagery.state(data["id"], data.get("start", False))))
             elif self.path == "/choose":
                 kind = data.get("kind", "dataset")
-                if kind not in ("dataset", "content", "folder", "map"):
+                if kind not in ("dataset", "content", "folder", "map", "routes"):
                     raise ValueError("未知路径类型")
                 proc = subprocess.run([sys.executable, "-B", str(HERE / "app.py"), "--pick",
                                        "--kind", kind, "--", str(data.get("directory", ""))], capture_output=True, check=True)
@@ -165,7 +174,7 @@ def main():
             selected, _ = QFileDialog.getOpenFileName(None, "选择自定义地图", directory,
                                                       "CARLA 地图 (*.xodr *.umap)")
         else:
-            title = {"content": "选择 CARLA Content 目录", "folder": "选择地图目录"}.get(
+            title = {"content": "选择 CARLA Content 目录", "folder": "选择地图目录", "routes": "选择路线目录"}.get(
                 args.kind, "选择数据集或航次目录")
             selected = QFileDialog.getExistingDirectory(None, title, directory)
         print(json.dumps(selected))
@@ -174,6 +183,7 @@ def main():
                     if (p / "dataset").is_dir()), None)
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.allowed = set()
+        server.map_paths = set()
         server.initial = args.directory.resolve() if args.directory else default
         server.address = f"127.0.0.1:{server.server_port}"
         url = "http://" + server.address

@@ -45,7 +45,42 @@ canvas:active { cursor:grabbing }
 .panel { top:24px; left:24px; width:216px; padding:12px; max-height:calc(100% - 78px); overflow:auto }
 .heading { padding:0 5px 8px }
 .heading button { font-size:13px; min-height:32px; padding:3px 6px; color:#2c5d79 }
-#all { margin-left:auto }
+.toggle { display:flex; align-items:center; gap:6px; cursor:pointer; min-height:32px; font-size:13px }
+.toggle input { width:16px; height:16px; min-height:0; margin:0; accent-color:#315d77; cursor:pointer }
+#routes { margin-top:10px; padding-top:10px; border-top:1px solid #dfd6be; font-size:13px }
+#routes .toggle,#routeEditor strong { font-size:15px; font-weight:650 }
+#showRoute { accent-color:#b51654 }
+#routes .heading { padding:0 4px 4px }
+.routeRow { display:flex; align-items:center; gap:5px }
+.routeRow button { padding:4px 6px; white-space:nowrap; min-height:36px }
+#routeList,#routeName { flex:1; width:0; background:#fffdf7; font-size:14px }
+#routeFolder { padding:6px }
+#defaultFolder { color:#235d80 }
+#routeStatus,#routeError,#editHint { margin:6px 4px 0; overflow-wrap:anywhere }
+#routeLength { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:7px 4px 0; white-space:nowrap }
+#routeMeters { font-size:15px; font-weight:650; color:#93204b }
+#routeError { color:#912c1c }
+#routeStatus { color:#664755 }
+#routeStatus:empty,#routeError:empty { display:none }
+#routeStatus.active::before { content:"★"; margin-right:5px; color:#b51654 }
+#editHint { color:#54616a; margin-bottom:6px }
+#routeEditor .routeRow button { flex:1; border:1px solid #cdc4ab }
+#editRoute { margin-left:auto }
+#editTitle { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#anchorList,#saveMode { font-size:13px; padding:4px; min-height:34px }
+#anchorList { flex:2; width:0 }
+#anchorTools button { padding-inline:4px }
+#insertAnchor[aria-pressed=true] { background:#315d77; color:white }
+#deleteAnchor { color:#912c1c }
+#saveOptions { margin-bottom:6px }
+#saveMode { max-width:82px }
+#saveMode:has(option[value=overwrite]:checked) { max-width:104px }
+#saveOptions:has(#saveMode:not([hidden])) span { display:none }
+#routeEditor:has(#anchorTools:not([hidden])) #editHint { min-height:39px }
+.panel:has(#anchorTools:not([hidden])):has(#routeEditor:not([hidden])) details { display:none }
+#saveRoute { margin-top:7px; width:100%; background:#315d77; color:white }
+#saveRoute:hover:enabled { background:#23485e }
+#saveRoute:disabled { background:#eee7d6; color:#5c6a72; opacity:1 }
 #filters button { padding:8px; width:100%; gap:10px; min-height:42px }
 #filters button[aria-pressed=true] { background:#efe7d1; font-weight:650 }
 #filters i { display:grid; place-items:center; width:16px; height:16px; border:2px solid var(--color); border-radius:4px }
@@ -65,6 +100,7 @@ details p { margin:8px 0; line-height:1.7 }
 #scale { background:#f3ead3df; padding:3px 0; position:absolute; left:26px; bottom:24px; text-align:center; font-weight:600; font-size:13px; text-shadow:0 0 3px white,0 0 3px white; pointer-events:none }
 #scale::after { content:""; display:block; height:5px; border:2px solid; border-top:0; box-shadow:0 1px white }
 #tip,#note { position:absolute; border-radius:8px; padding:10px 14px; background:#414d55; color:white; pointer-events:none; white-space:pre-line; line-height:1.8; font-size:13px }
+#tip { width:max-content; max-width:calc(100% - 16px) }
 #note { top:50%; left:50%; transform:translate(-50%,-50%); max-width:90%; overflow-wrap:anywhere }
 #note.error { background:#822e21; pointer-events:auto }
 #render { position:absolute; bottom:16px; left:50%; transform:translateX(-50%); background:#414d55; color:#fff9e9; padding:7px 12px; border-radius:6px; pointer-events:none }
@@ -116,6 +152,28 @@ footer { border-top:1px solid #d9d0b7; gap:10px; padding:9px 24px }
 @media(max-width:800px), (max-height:560px), (orientation:portrait) {
   .panel { top:8px; left:50%; transform:translateX(-50%); width:max-content; max-width:98%; padding:4px; display:flex; flex-wrap:wrap; justify-content:center }
   .heading { padding:0 }
+  #routes { width:100%; margin-top:3px; padding-top:4px; max-width:490px }
+  #routePicker { display:flex; align-items:center }
+  #routePicker .routeRow { flex:1; min-width:0 }
+  #routes .heading { padding:0 3px; gap:4px }
+  #routes .toggle { font-size:13px }
+  #routeList,#routeName { min-height:34px; padding:4px }
+  #routeEditor { display:grid; grid-template-columns:1fr 1fr; gap:5px; align-items:center }
+  #routeEditor:has(#anchorTools:not([hidden])) { width:min(94vw,470px); grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) }
+  #routeEditor:has(#anchorTools:not([hidden])) #editHint { min-height:0 }
+  #saveOptions { grid-area:1/2; margin:0 }
+  #routeEditor:has(#anchorTools:not([hidden])) #saveOptions { grid-area:3/1/4/3 }
+  #routeEditor:has(#anchorTools:not([hidden])) #saveOptions span { display:inline }
+  #routeEditor:has(#anchorTools:not([hidden])) #saveMode { max-width:none }
+  #routeEditor:has(#anchorTools:not([hidden])) #saveRoute { grid-area:4/2 }
+  #routeEditor:has(#anchorTools:not([hidden])) #undoPoint { padding-inline:3px }
+  #editHint { grid-column:1/-1; margin:0 4px }
+  #saveRoute { margin:0 }
+  #routeStatus,#routeError { margin-top:2px; text-align:center }
+  .routeStats { display:flex; align-items:baseline; justify-content:center; flex-wrap:wrap; column-gap:10px }
+  #routeLength { margin-top:2px }
+  .panel:has(#routeEditor:not([hidden])) > :is(.heading,#filters) { display:none }
+  #routes:has(#routeEditor:not([hidden])) { border:0; margin:0; padding:0 }
   #filters { display:flex }
   #filters button { gap:5px; padding:4px 8px; min-height:36px; width:auto }
   #filters i { width:14px; height:14px }
@@ -142,8 +200,14 @@ footer { border-top:1px solid #d9d0b7; gap:10px; padding:9px 24px }
   #paths,#refresh { padding-inline:8px }
   .sync { gap:4px }
 }
+@media(max-width:520px) {
+  .controls { display:flex }
+  .controls button+button { border-top:0; border-left:1px solid #dfd6be }
+  #render { right:10px; bottom:68px; max-width:calc(100% - 20px) }
+}
 @media(max-width:380px) {
   #time { display:none }
   .heading button { padding:3px 4px }
   #filters button { padding:3px }
+  #routeEditor .routeRow button { padding:3px }
 }

@@ -129,7 +129,7 @@ python -m pip install -r requirements.txt
 ..\CarlaAir-v0.1.7-Windows11-x86_64\StartCarlaAir.bat Town10HD --no-traffic
 ```
 
-在另一个终端激活 `carlaair` 环境。录制参数集中在 `configs/UAVdataset.yaml`，路线文件保存在 `configs/routes/`。
+在另一个终端激活 `carlaair` 环境。录制参数集中在 `configs/UAVdataset.yaml`，路线文件保存在 `configs/routes/<地图名>/`，原路线统一为 `001.yaml`。
 
 - `carlaair.cruise_speed_mps` 设置直线目标地速，`uav.route_file` 选择默认路线。
 - `traffic.num_vehicles` 设置全图请求生成的车辆数，默认 500。`traffic.bus_spawn_weight` 调整巴士蓝图的抽样权重，实际生成数量见航次元数据。交通热身默认 60 个仿真秒。
@@ -139,7 +139,17 @@ python -m pip install -r requirements.txt
 
 ### 采集路线编辑
 
-修改`configs/UAVdataset.yaml`中的`route_file`为指定的路线文件路径。若指定路线文件不存在，脚本则会在路径下新建指定文件并录制；若指定路线文件存在，则自动加载已有路线，并在原有基础上继续编辑。
+在项目根目录运行 `python dashboard/app.py`，进入「地图展示」。勾选「飞行路线」后可在俯视图和拓扑图查看编号星标（`anchors`）和按 `planned_path` 逐点绘制的玫红色轨迹，小箭头指示飞行方向。下拉列表默认选择编号最小的路线，文件夹按钮可临时切换读取目录。
+
+点击「新建」后，在图上依次点选至少两个锚点。锚点吸附到驾驶车道。从第二个锚点起，网页用本机 OpenDRIVE 和项目的 `GlobalRoutePlanner` 只规划最新一段，无需启动模拟器。规划失败会保留此前的路线。撤销上一点会移除对应路径段，全部撤销会清空草稿。名称默认为本图最大数字编号加一，也可输入不含后缀的名称。编辑期间仅在内存中保留草稿。点击「保存路线」才会将预览的各段轨迹合并为 `planned_path`，写入 `configs/routes/<地图名>/<名称>.yaml`。新建路线不会覆盖同名文件。网页不会更改默认采集配置。
+
+选择已有路线并点击「编辑」，拖动星标后松开即可调整位置。点击星标或在下拉列表中选择锚点，点击「删除」移除该点，或点击「插入」后在图上选点，将新锚点插到选中点和下一点之间。重叠的星标可按编号分别选择。编辑时至少保留两个锚点。
+
+修改只重新规划相邻路径段。点击「撤销修改」恢复上一步，点击「全部撤销」恢复打开时的路线。默认「另存为」写入当前地图的项目目录。选择「覆盖原路线」并确认后，会更新最初读取的文件（包括自定义目录中的文件），保留原 `route.name` 和 `route.map`。如果原文件已被其他程序修改，请另存为新路线。
+
+现有巡检脚本使用八张地图原路线的固定观察点。录制新路线前请核对 `scripts/inspection_flight.py` 里的观察点和里程，并用 `--plan-only` 检查计划。自定义地图和短路线可能需要单独适配巡检策略。
+
+使用命令行编辑器时，`configs/UAVdataset.yaml` 中的 `uav.route_file` 指定当前路线。文件存在时加载已有路线，否则可选择地图新建。命令行编辑器保存后会更新默认采集路线。
 
 运行以下指令打开路线编辑器：
 
@@ -172,7 +182,7 @@ python scripts/route_editor.py
 
 ```powershell
 conda activate carlaair
-python scripts/collect_uavdataset.py --route-file routes/Town10HD_Opt.yaml --weather clear --run-id run_0001
+python scripts/collect_uavdataset.py --route-file routes/Town10HD/001.yaml --weather clear --run-id run_0001
 ```
 
 默认写入 `dataset/Town10HD_clear/run_0001/`。等终端显示 `Cleanup complete.` 后重新启动同一地图，把 `--weather clear` 改为 `--weather night` 即可录制夜间航次。
@@ -193,10 +203,10 @@ $r | Select-Object samples, data_valid, full_route_flight_passed, endpoint_settl
 
 > 请确定成功安装官方提供的地图拓展包！
 
-使用以下命令录制指定地图的五种环境,省略 `--route-file` 会遍历全部路线。
+使用以下命令录制指定地图的五种环境。省略 `--route-file` 时只录制八张巡检地图各自的 `001.yaml`，避免同图多条路线写入相同航次。其他路线请指定文件和独立的 `--run-id`。
 
 ```powershell
-python scripts/collect_all_routes.py --route-file routes/Town10HD_Opt.yaml --weather all --run-id run_0001
+python scripts/collect_all_routes.py --route-file routes/Town10HD/001.yaml --weather all --run-id run_0001
 ```
 
 ### 数据集回放

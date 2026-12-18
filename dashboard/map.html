@@ -26,18 +26,59 @@
     <path d="M16 1v10m0 10v10M1 16h10m10 0h10M16 6a10 10 0 1 0 0 20 10 10 0 1 0 0-20" stroke="white" stroke-width="5"/>
     <path d="M16 1v10m0 10v10M1 16h10m10 0h10M16 6a10 10 0 1 0 0 20 10 10 0 1 0 0-20" stroke="#ac3721" stroke-width="2.5"/>
   </svg>
-  <section aria-label="道路类型" class="panel">
+  <section aria-label="地图图层" class="panel">
     <div class="heading">
       <h2>道路类型</h2>
-      <button id="all">全选</button><button id="none">全不选</button>
+      <label class="toggle"><input type="checkbox" id="all" aria-label="全选或全不选道路类型">全选</label>
     </div>
     <div id="filters"></div>
     <p id="elevationHint" hidden>本图高程整体偏高。高架类包含高程 ≥ 3 m 的普通平路。</p>
     <details>
       <summary>分类与里程说明</summary>
       <p>按 OpenDRIVE 高程分段。段内采样高差 ≥ 5 cm 归为斜坡，包括高架坡道。其余按起点高程划分，≥ 3 m 为高架或高位平路，≤ −1 m 为下穿，其余为地面平路。</p>
-      <p>里程沿道路参考线计算，排除路口连接道。坡度沿参考线方向。各类线路可独立显示或隐藏。全不选时，俯视图仅保留 UE4 底图，拓扑图隐藏所有线路。</p>
+      <p>里程沿道路参考线计算，排除路口连接道。坡度沿参考线方向。道路和飞行路线可独立显示或隐藏。</p>
     </details>
+    <section id="routes" aria-label="飞行路线" hidden>
+      <div id="routePicker">
+        <div class="heading">
+          <label class="toggle"><input type="checkbox" id="showRoute">飞行路线</label>
+          <button id="editRoute" disabled>编辑</button>
+          <button id="newRoute">＋ 新建</button>
+        </div>
+        <div class="routeRow">
+          <select id="routeList" aria-label="选择飞行路线"></select>
+          <button id="routeFolder" aria-label="选择路线文件夹">
+            <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11H3Zm0-8h18"/></svg>
+          </button>
+          <button id="defaultFolder" hidden>默认目录</button>
+        </div>
+      </div>
+      <div id="routeEditor" hidden>
+        <div class="heading"><strong id="editTitle">新建路线</strong><button type="button" id="cancelRoute">取消</button></div>
+        <div class="routeRow" id="anchorTools" hidden>
+          <select id="anchorList" aria-label="选中锚点"></select>
+          <button id="insertAnchor" aria-pressed="false">插入</button>
+          <button id="deleteAnchor">删除</button>
+        </div>
+        <div id="editHint">点击吸附到驾驶车道，从第二点起沿路规划。</div>
+        <div class="routeRow" id="saveOptions">
+          <select id="saveMode" aria-label="保存方式" hidden>
+            <option value="copy">另存为</option><option value="overwrite">覆盖原路线</option>
+          </select>
+          <input id="routeName" aria-label="路线名称" required autocomplete="off" spellcheck="false"><span>.yaml</span>
+        </div>
+        <div class="routeRow">
+          <button type="button" id="undoPoint">撤销上一点</button>
+          <button type="button" id="undoAll">全部撤销</button>
+        </div>
+        <button id="saveRoute" disabled>保存路线</button>
+      </div>
+      <div class="routeStats">
+        <div id="routeLength" hidden title="按规划路径的水平距离累计">路线长度 <output id="routeMeters" aria-label="路线长度"></output></div>
+        <div id="routeStatus" role="status"></div>
+      </div>
+      <div id="routeError" role="alert"></div>
+    </section>
   </section>
   <div class="north" aria-label="上北下南">N<svg viewBox="0 0 24 32"><path fill="#5c6a72" d="M12 1 2 30l10-7Z"/><path fill="#ae9f80" d="M12 1v22l10 7Z"/></svg></div>
   <div class="controls">
