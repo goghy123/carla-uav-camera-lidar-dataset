@@ -33,6 +33,10 @@ def parameters(data):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        # Map tiles and polling generate many access logs. Keep log_error intact.
+        pass
+
     def reply(self, content, kind="application/json", status=200):
         self.send_response(status)
         self.send_header("Content-Type", kind if kind == "image/jpeg" else kind + "; charset=utf-8")
@@ -173,9 +177,8 @@ def main():
         server.initial = args.directory.resolve() if args.directory else default
         server.address = f"127.0.0.1:{server.server_port}"
         url = "http://" + server.address
-        print(f"{url}   Ctrl+C 退出", flush=True)
-        if not args.no_browser:
-            webbrowser.open(url)
+        if args.no_browser or not webbrowser.open(url):
+            print(f"{url}   Ctrl+C 退出", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
