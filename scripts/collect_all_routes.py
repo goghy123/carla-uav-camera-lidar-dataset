@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from ruamel.yaml import YAML
+from inspection_flight import JUNCTIONS
 from recording_options import parse_args, run_directory, WEATHERS
 
 
@@ -20,7 +21,10 @@ def discover_routes(routes_dir=ROUTES_DIR, config_dir=CONFIG_DIR):
     entries = []
     seen_names = set()
 
-    for route_path in sorted(routes_dir.glob("*.yaml")):
+    # Only the original inspection routes have calibrated observation stops.
+    for route_path in sorted(routes_dir.glob("*/001.yaml")):
+        if route_path.parent.name not in JUNCTIONS:
+            continue
         data = load_yaml(route_path)
         route = data.get("route") if isinstance(data, dict) else None
         route_name = route.get("name") if isinstance(route, dict) else None
@@ -56,11 +60,12 @@ def nonempty_scene_dirs(output_root, entries):
 def main(argv=None):
     options = parse_args(argv, batch=True)
     config = load_yaml(CONFIG_PATH)
-    entries = discover_routes()
     if options.route_file:
         path = (CONFIG_DIR / options.route_file).resolve()
         route = load_yaml(path)["route"]
         entries = [{"name": route["name"], "route_file": str(path)}]
+    else:
+        entries = discover_routes()
     output_root = (PROJECT_ROOT / str(options.output_root or config["output"]["root"])).resolve()
     weathers = WEATHERS if options.weather == "all" else (options.weather,)
     jobs, targets = [], set()

@@ -46,8 +46,6 @@ def normalize_route_name(value):
     if not name:
         raise ValueError("路线名称不能为空。")
 
-    # Route files stay flat under configs/routes. Existing files with the same
-    # name are intentionally reused/overwritten without an overwrite prompt.
     if name in {".", ".."} or re.search(r'[<>:"/\\|?*]', name):
         raise ValueError(
             "路线名称包含不能用于文件名的字符: " + name
@@ -56,13 +54,10 @@ def normalize_route_name(value):
     return name
 
 
-def route_path_for_name(route_name):
-    return (CONFIG_PATH.parent / "routes" / f"{route_name}.yaml").resolve()
-
-
-def route_name_from_config(config):
-    route_file = str(config["uav"]["route_file"])
-    return normalize_route_name(Path(route_file).stem)
+def route_path_for_name(map_name, route_name):
+    route_name = normalize_route_name(route_name)
+    folder = map_name.removesuffix("_Opt")
+    return CONFIG_PATH.parent / "routes" / folder / f"{route_name}.yaml"
 
 
 def make_empty_route_config(route_name):
@@ -529,7 +524,10 @@ def save_current_route(
     save_yaml(route_path, route_config)
 
     # The collector should use the route that was just saved.
-    config["uav"]["route_file"] = f"routes/{route_name}.yaml"
+    config["uav"]["route_file"] = (
+        route_path.relative_to(CONFIG_PATH.parent) if route_path.is_relative_to(CONFIG_PATH.parent)
+        else route_path
+    ).as_posix()
     save_yaml(CONFIG_PATH, config)
 
     print("\n路线已保存：")
@@ -688,8 +686,8 @@ def choose_existing_route():
     """列出 configs/routes 下已有路线并返回所选路径；回车取消。"""
     routes_dir = CONFIG_PATH.parent / "routes"
     route_paths = sorted(
-        routes_dir.glob("*.yaml"),
-        key=lambda p: p.stem.lower(),
+        routes_dir.glob("*/*.yaml"),
+        key=lambda p: (p.parent.name.lower(), p.stem.lower()),
     )
 
     if not route_paths:
@@ -698,7 +696,7 @@ def choose_existing_route():
 
     print("\n================ 已有路线 ================")
     for index, path in enumerate(route_paths, start=1):
-        print(f"[{index:02d}] {path.stem}")
+        print(f"[{index:02d}] {path.relative_to(routes_dir).as_posix()}")
     print("==========================================")
 
     while True:
@@ -716,15 +714,19 @@ def choose_existing_route():
             print("序号超出范围，请重新输入。")
             continue
 
-        try:
-            wanted = normalize_route_name(raw)
-        except ValueError as exc:
-            print(exc)
+        wanted = raw.replace("\\", "/").removesuffix(".yaml").casefold()
+        matches = [p for p in route_paths if wanted in (
+            p.relative_to(routes_dir).with_suffix("").as_posix().casefold(), p.stem.casefold()
+        )]
+        if not matches:
+            # The original internal names (TownXX_Opt) remain valid shortcuts.
+            matches = [p for p in route_paths if p.stem == "001"
+                       and (p.parent.name + "_Opt").casefold() == wanted]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            print("有多个同名路线，请输入列表序号或 地图名/路线名。")
             continue
-
-        candidate = route_path_for_name(wanted)
-        if candidate.exists():
-            return candidate
 
         print("没有找到该路线，请重新输入。")
 
@@ -796,7 +798,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=(
             "编辑当前 CARLA UAV 路线；也可以传入一个名称来新建 "
-            "configs/routes/<name>.yaml。"
+            "configs/routes/<地图名>/<name>.yaml。"
         )
     )
     parser.add_argument(
@@ -811,29 +813,14 @@ def main():
 
     config = load_yaml(CONFIG_PATH)
 
-    editing_existing_route = False
-
-    if args.route_name is None:
-        route_name = route_name_from_config(config)
-        route_path = route_path_for_name(route_name)
-
-        if route_path.exists():
-            route_config = load_yaml(route_path)
-            route = validate_route_schema(route_config, route_path)
-
-            if route["name"] != route_name:
-                raise ValueError(
-                    "路线文件名和 route.name 不一致："
-                    f"{route_path.name} vs {route['name']}"
-                )
-
-            editing_existing_route = True
-        else:
-            route_config = make_empty_route_config(route_name)
-            route = route_config["route"]
+    route_path = CONFIG_PATH.parent / config["uav"]["route_file"]
+    editing_existing_route = args.route_name is None and route_path.is_file()
+    if editing_existing_route:
+        route_config = load_yaml(route_path)
+        route = validate_route_schema(route_config, route_path)
+        route_name = route["name"]
     else:
-        route_name = normalize_route_name(args.route_name)
-        route_path = route_path_for_name(route_name)
+        route_name = normalize_route_name(args.route_name or route_path.stem)
         route_config = make_empty_route_config(route_name)
         route = route_config["route"]
 
@@ -945,6 +932,9 @@ def main():
                     selected_identifier,
                     sampling_resolution,
                 )
+
+    if not editing_existing_route or not anchors:
+        route_path = route_path_for_name(current_map_name, route_name)
 
     dirty = False
 
@@ -1134,6 +1124,7 @@ def main():
                 print(f"\n地图加载失败：{exc}")
                 continue
 
+            route_path = route_path_for_name(current_map_name, route_name)
             anchors = []
             planned_path = []
             dirty = True
@@ -1171,7 +1162,7 @@ def main():
                 continue
 
             route_name = new_route_name
-            route_path = route_path_for_name(route_name)
+            route_path = route_path_for_name(current_map_name, route_name)
             route_config = make_empty_route_config(route_name)
             route = route_config["route"]
             anchors = []
@@ -1214,19 +1205,7 @@ def main():
                     selected_route_config,
                     selected_route_path,
                 )
-                selected_route_name = normalize_route_name(
-                    selected_route["name"]
-                )
-
-                if (
-                    selected_route_path.stem
-                    != selected_route_name
-                ):
-                    raise ValueError(
-                        "路线文件名和 route.name 不一致："
-                        f"{selected_route_path.name} vs "
-                        f"{selected_route_name}"
-                    )
+                selected_route_name = selected_route["name"]
             except Exception as exc:
                 print(f"\n路线读取失败：{exc}")
                 continue

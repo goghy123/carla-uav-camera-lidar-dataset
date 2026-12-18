@@ -99,10 +99,10 @@ uav:
   heading_lookahead_m: 5.0
 
   # 当前用于录制的路线。route_editor.py 保存指定路线后会自动更新这里。
-  route_file: "routes/Town10HD_Opt.yaml"
+  route_file: "routes/Town10HD/001.yaml"
 
 
-########################## 路线规划：只在 route_editor.py 中使用 ################################
+########################## 路线规划：命令行编辑器与地图展示共用 ################################
 
 route_planner:
   # GlobalRoutePlanner 生成并固化 planned_path 时的道路采样间距。

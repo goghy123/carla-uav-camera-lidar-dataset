@@ -19,6 +19,14 @@ def parse_args(argv=None, batch=False):
     parser.add_argument("--num-frames", type=int, help="Positive sample count, or -1 for full route")
     parser.add_argument("--plan-only", action="store_true", help="Save plans without connecting to CARLA")
     args = parser.parse_args(argv)
+    # Keep previously published single and batch recording commands usable.
+    if args.route_file:
+        path = Path(args.route_file)
+        if path.parent.name == "routes" and path.name.endswith("_Opt.yaml"):
+            configs = Path(__file__).resolve().parents[1] / "configs"
+            moved = path.parent / path.stem.removesuffix("_Opt") / "001.yaml"
+            if not (configs / path).exists() and (configs / moved).is_file():
+                args.route_file = moved.as_posix()
     cruise = args.cruise_speed_mps
     if cruise is not None and (not math.isfinite(cruise) or cruise <= 0):
         parser.error("--cruise-speed-mps needs a positive finite speed")
