@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,"><title>点云裁剪分析 · CARLA UAV</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<header><div class="bar"><strong><i aria-hidden="true"></i>CARLA UAV</strong><nav aria-label="工作区">
+<button id="datasetTab" aria-pressed="true" aria-controls="datasetView">数据集分析</button>
+<button id="mapTab" aria-pressed="false" aria-controls="mapView">地图展示</button>
+</nav></div></header>
+<main id="datasetView">
+<div class="overview"><div class="heading">
+<h1>点云裁剪分析</h1>
+<p class="intro">以雷达的地面垂足为原点，对比中心点与三维覆盖率的筛选结果。</p>
+</div><figure class="preview">
+<svg id="boxPreview" viewBox="0 0 180 100" aria-hidden="true"><path id="boxEdges"/><circle id="boxOrigin" cx="90" cy="50" r="2.5"/></svg>
+<figcaption><span>裁剪框全尺寸</span><strong id="fullSize">—</strong><small>X × Y × Z（m）</small></figcaption>
+</figure></div>
+<section class="setup" aria-label="分析设置">
+<fieldset id="source"><legend>数据目录</legend>
+<div class="path"><input id="directory" aria-label="数据目录路径" placeholder="选择或粘贴本地目录"><button id="scan">读取目录</button><button id="browse">浏览…</button></div>
+<div class="listhead"><label><input type="checkbox" id="all"> 全选航次</label><span id="selected"></span></div>
+<div id="runs" class="runs"></div></fieldset>
+<form id="analysisForm"><fieldset id="settings"><legend>分析参数</legend>
+<div class="inputs" id="limits"></div>
+<div class="pair"><label>最低三维覆盖率（%）<input id="percent" type="number" min="0" max="100" step="any" value="90" required aria-describedby="percentHelp"><small id="percentHelp">交集体积 ÷ 标注框体积</small></label>
+<label>屏蔽 |Z| 大于（m）<input id="mask" type="number" min="0" step="any" value="0" required aria-describedby="maskHelp"><small id="maskHelp">按 GT 中心高度判断，0 表示全量</small></label></div>
+<button id="start" class="primary" disabled>开始分析</button></fieldset></form>
+</section>
+<div id="status" role="status"></div>
+<div id="progressPanel" hidden><div class="progressText"><span id="stage"></span><strong id="pct"></strong></div><progress id="progress" max="100" value="0" aria-label="分析进度"></progress></div>
+<section id="results" hidden><div class="sectionHead"><h2>航次结果</h2><a id="toGlobal" href="#global" hidden>查看全局推荐 ↓</a></div><p class="intro" id="snapshot"></p><div id="reports"></div></section>
+<section id="global" class="global" tabindex="-1" hidden></section>
+</main>
+<iframe hidden id="mapView" title="地图展示与路网分析"></iframe>
+</body></html>

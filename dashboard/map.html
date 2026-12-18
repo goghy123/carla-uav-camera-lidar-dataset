@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>地图展示 · CARLA UAV</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="map.css">
+  <script defer src="map.js"></script>
+</head>
+<body>
+<header>
+  <div class="picker">
+    <select id="mapList" aria-label="选择地图" disabled><option>正在读取地图…</option></select>
+    <button id="paths" aria-haspopup="dialog">地图路径…</button>
+  </div>
+  <div class="switch" role="group" aria-label="地图视图">
+    <button id="plan" disabled aria-pressed="false"><svg viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3ZM9 3v15m6-12v15"/></svg>UE4 俯视</button>
+    <button id="lines" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M6 18 11 7l7 9M6 18l12-2"/><g fill="currentColor" stroke="none"><circle cx="6" cy="18" r="3"/><circle cx="11" cy="6" r="3"/><circle cx="18" cy="16" r="3"/></g></svg>线条拓扑</button>
+  </div>
+  <div class="sync"><span id="time" role="status"></span><button id="refresh" disabled><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg>刷新</button></div>
+</header>
+<main>
+  <canvas tabindex="0" aria-label="地图路网，方向键平移，加减键缩放，Home 回到全图，点击或按 Enter 固定位置，Esc 取消"></canvas>
+  <svg id="marker" hidden viewBox="0 0 32 32" aria-hidden="true">
+    <path d="M16 1v10m0 10v10M1 16h10m10 0h10M16 6a10 10 0 1 0 0 20 10 10 0 1 0 0-20" stroke="white" stroke-width="5"/>
+    <path d="M16 1v10m0 10v10M1 16h10m10 0h10M16 6a10 10 0 1 0 0 20 10 10 0 1 0 0-20" stroke="#ac3721" stroke-width="2.5"/>
+  </svg>
+  <section aria-label="道路类型" class="panel">
+    <div class="heading">
+      <h2>道路类型</h2>
+      <button id="all">全选</button><button id="none">全不选</button>
+    </div>
+    <div id="filters"></div>
+    <p id="elevationHint" hidden>本图高程整体偏高。高架类包含高程 ≥ 3 m 的普通平路。</p>
+    <details>
+      <summary>分类与里程说明</summary>
+      <p>按 OpenDRIVE 高程分段。段内采样高差 ≥ 5 cm 归为斜坡，包括高架坡道。其余按起点高程划分，≥ 3 m 为高架或高位平路，≤ −1 m 为下穿，其余为地面平路。</p>
+      <p>里程沿道路参考线计算，排除路口连接道。坡度沿参考线方向。各类线路可独立显示或隐藏。全不选时，俯视图仅保留 UE4 底图，拓扑图隐藏所有线路。</p>
+    </details>
+  </section>
+  <div class="north" aria-label="上北下南">N<svg viewBox="0 0 24 32"><path fill="#5c6a72" d="M12 1 2 30l10-7Z"/><path fill="#ae9f80" d="M12 1v22l10 7Z"/></svg></div>
+  <div class="controls">
+    <button id="fit" title="回到全图 (Home)" aria-label="回到全图"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
+    <button id="plus" title="放大 (+)" aria-label="放大">+</button>
+    <button id="minus" title="缩小 (-)" aria-label="缩小">−</button>
+  </div>
+  <div id="scale"></div>
+  <div id="render" role="status" hidden></div>
+  <div id="note" role="status">正在读取地图…</div>
+  <div id="tip" hidden></div>
+</main>
+<section id="location" aria-label="地图坐标">
+  <strong id="positionMode">指针位置</strong>
+  <div class="coords">
+    <span>UE4 <small>cm</small></span><code id="ueX">X —</code><code id="ueY">Y —</code>
+    <span>OpenDRIVE <small>m</small></span><code id="odX">X —</code><code id="odY">Y —</code>
+  </div>
+  <div class="actions">
+    <span id="guide">点击地图固定坐标</span>
+    <select id="road" aria-label="选点对应的道路和参考高程" hidden></select>
+    <button id="copy" aria-label="复制位置" disabled><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v13h1"/></svg><span id="copyLabel" role="status">复制位置</span></button>
+    <button id="clear" title="取消固定 (Esc)" aria-label="取消固定" disabled>×</button>
+  </div>
+  <textarea id="manual" hidden readonly aria-label="位置文本，按 Ctrl+C 复制"></textarea>
+</section>
+<footer>
+  <span id="source"></span>
+  <span id="stats"></span>
+  <span id="hint">滚轮缩放　拖动平移　Esc 取消固定</span>
+</footer>
+<dialog id="settings" aria-labelledby="pathTitle">
+  <form id="pathForm">
+    <h2 id="pathTitle">地图路径</h2>
+    <div class="switch" role="group" aria-label="地图来源">
+      <button type="button" id="official" aria-pressed="true">CARLA 官方</button>
+      <button type="button" id="custom" aria-pressed="false">自定义地图</button>
+    </div>
+    <label for="mapPath" id="pathLabel">CARLA Content 目录</label>
+    <input id="mapPath" required autocomplete="off" spellcheck="false">
+    <div class="browse">
+      <button type="button" id="browseFile">选择文件…</button>
+      <button type="button" id="browseFolder">选择文件夹…</button>
+      <button type="button" id="restore">恢复默认</button>
+    </div>
+    <p id="pathHint">加载后会记住路径。安装版 .xodr 可查看拓扑，生成俯视图需要 UE4 源码工程和同名关卡。</p>
+    <p id="pathError" role="alert"></p>
+    <div class="confirm">
+      <button type="button" id="cancel">取消</button>
+      <button type="submit" id="apply">加载地图</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
