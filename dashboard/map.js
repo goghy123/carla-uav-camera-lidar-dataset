@@ -379,7 +379,7 @@ function setPin(point,keepRoad=false) {
   }
   road.hidden=!road.options.length;
   $("guide").hidden=!road.hidden;
-  $("guide").textContent=routeDraft?.original?"拖动星标调整锚点":routeDraft?"点击地图添加锚点":pin?"仅平面坐标":"点击地图固定坐标";
+  $("guide").textContent=routeDraft?.original?anchorGuide():routeDraft?"点击地图添加锚点":pin?"仅平面坐标":"点击地图固定坐标";
   $("positionMode").textContent=pin?"已固定":"指针位置";
   $("location").classList.toggle("pinned",!!pin);
   $("clear").disabled=$("copy").disabled=!pin;
@@ -759,7 +759,7 @@ function editRoute(edit,original=null) {
   routeStatus();
 }
 function editControls() {
-  const {points,pending,saving,valid,original,index,history}=routeDraft;
+  const {points,pending,saving,valid,original,history}=routeDraft;
   const busy=saving || !!pending;
   $("undoPoint").disabled=$("undoAll").disabled=busy || !(original?history.length:points.length);
   $("saveRoute").disabled=saving || !!pending || !valid || points.length<2;
@@ -767,7 +767,7 @@ function editControls() {
   $("routeName").disabled=saving || overwriteMode();
   $("saveRoute").textContent=overwriteMode()?"覆盖保存":original?"另存为新路线":"保存路线";
   $("anchorList").disabled=busy;
-  $("insertAnchor").disabled=busy || index===points.length-1;
+  $("insertAnchor").disabled=busy;
   $("deleteAnchor").disabled=busy || points.length<=2 || !!routeDraft.inserting;
   routeStatus(saving?"正在保存路线…":pending?(points.length?"正在规划路径…":"正在匹配驾驶车道…"):"");
 }
@@ -826,6 +826,10 @@ $("cancelRoute").onclick=()=>{
   editRoute(false);
   readRoute();
 };
+function anchorGuide() {
+  if (!routeDraft.inserting) return "拖动星标调整锚点";
+  return routeDraft.index===routeDraft.points.length-1?"点击地图追加锚点":"点击地图插入锚点";
+}
 function selectAnchor(index,inserting=false) {
   const draft=routeDraft;
   draft.index=index;
@@ -835,11 +839,13 @@ function selectAnchor(index,inserting=false) {
     list.replaceChildren(...draft.points.map((_,i)=>new Option("锚点 "+(i+1),i)));
   list.selectedIndex=index;
   $("insertAnchor").setAttribute("aria-pressed",inserting);
-  $("insertAnchor").textContent=inserting?"退出":"插入";
-  $("guide").textContent=inserting?"点击地图插入锚点":"拖动星标调整锚点";
-  $("editHint").textContent=inserting
+  const last=index===draft.points.length-1;
+  $("insertAnchor").textContent=inserting?"退出":last?"追加":"插入";
+  $("guide").textContent=anchorGuide();
+  $("editHint").textContent=last
+    ?inserting?"点击地图，在终点后连续追加锚点。按 Esc 退出。":"拖动终点移位，或点击「追加」延长路线。"
+    :inserting
     ?"点击地图，在 "+(index+1)+" 和 "+(index+2)+" 之间插入锚点。"
-    :index===draft.points.length-1?"拖动星标移位。要插入新点，请先选前一个锚点。"
     :"拖动星标移位，或在 "+(index+1)+" 和 "+(index+2)+" 之间插入。";
   editControls();
 }
@@ -855,7 +861,7 @@ async function modifyAnchor(action,i,point) {
   if (deleting && points.length<=2) return;
   const previous=points[i-1], following=points[inserting?i:i+1];
   const first=Math.max(0,i-1);
-  const remove=inserting?1:Number(!!previous)+Number(!!following);
+  const remove=inserting?Number(!!following):Number(!!previous)+Number(!!following);
   draft.pending++;
   editControls();
   try {
@@ -879,7 +885,7 @@ async function modifyAnchor(action,i,point) {
     draft.history.push({points,segments,index,version});
     Object.assign(draft,{points:nextPoints,segments:nextSegments,version:result.version});
     rebuildLine();
-    selectAnchor(Math.min(i,nextPoints.length-1));
+    selectAnchor(Math.min(i,nextPoints.length-1),inserting && !following && draft.inserting);
     if (draft.valid) $("routeError").textContent="";
   } catch (e) {
     if (draft===routeDraft) $("routeError").textContent=e.message;

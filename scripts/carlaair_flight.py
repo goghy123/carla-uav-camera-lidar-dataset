@@ -57,6 +57,7 @@ class CarlaAirFlight:
         self.last_tick_time = time.monotonic()
         self.step_worker = None
         self.step_client = None
+        self.check_stop = None
 
     def state(self):
         return self.client.getMultirotorState(vehicle_name=self.vehicle_name)
@@ -123,6 +124,8 @@ class CarlaAirFlight:
         raise TimeoutError(f"AirSim did not complete {description} in {timeout:.1f} simulation seconds")
 
     def transit_tick(self):
+        if self.check_stop:
+            self.check_stop()
         delay = self.last_tick_time + self.dt - time.monotonic()
         if delay > 0:
             time.sleep(delay)

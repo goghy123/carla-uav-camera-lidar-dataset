@@ -17,6 +17,7 @@ from statistics_crop import analyze
 
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent / "scripts"))
+import recording
 
 
 def encode(data):
@@ -60,7 +61,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         files = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                  "/style.css": ("style.css", "text/css"), "/map": ("map.html", "text/html"),
-                 "/map.js": ("map.js", "text/javascript"), "/map.css": ("map.css", "text/css")}
+                 "/map.js": ("map.js", "text/javascript"), "/map.css": ("map.css", "text/css"),
+                 "/recording.js": ("recording.js", "text/javascript")}
         if self.path in files:
             file, kind = files[self.path]
             self.reply((HERE / file).read_bytes(), kind)
@@ -85,7 +87,19 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= limit_mb * 1024 * 1024:
                 raise ValueError("请求长度无效")
             data = json.loads(self.rfile.read(length))
-            if self.path == "/maps/initial":
+            if self.path == "/record/catalog":
+                streaming = True
+                self.stream(recording.catalog())
+                self.wfile.write(encode(self.server.recorder.status()) + b"\n")
+            elif self.path == "/record/status":
+                self.reply(encode(self.server.recorder.status()))
+            elif self.path == "/record/start":
+                self.reply(encode(self.server.recorder.start(data["jobs"], data["weathers"])))
+            elif self.path == "/record/stop":
+                self.reply(encode(self.server.recorder.stop(data["id"], data.get("all") is True)))
+            elif self.path == "/record/simulator":
+                self.reply(encode(self.server.recorder.simulator_status()))
+            elif self.path == "/maps/initial":
                 self.reply(encode(maps.initial_sources()))
             elif self.path == "/maps/remember":
                 maps.remember(data.get("official"), data.get("custom"))
@@ -139,14 +153,9 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("回放窗口未能启动，请查看启动网页的控制台错误信息")
                     self.reply(encode({"ok": True}))
                 else:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-                    self.end_headers()
                     streaming = True
                     # ID is the full discovered path; identical run numbers remain distinct.
-                    for event in analyze([(i, Path(i)) for i in ids], half, level, mask):
-                        self.wfile.write(encode(event) + b"\n")
-                        self.wfile.flush()
+                    self.stream(analyze([(i, Path(i)) for i in ids], half, level, mask))
             else:
                 self.send_error(404)
         except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
@@ -157,6 +166,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(message + b"\n")
             else:
                 self.reply(message, status=400)
+
+    def stream(self, events):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.end_headers()
+        for event in events:
+            self.wfile.write(encode(event) + b"\n")
+            self.wfile.flush()
 
 
 def main():
@@ -183,6 +200,7 @@ def main():
                     if (p / "dataset").is_dir()), None)
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.allowed = set()
+        server.recorder = recording.Recorder()
         server.map_paths = set()
         server.initial = args.directory.resolve() if args.directory else default
         server.address = f"127.0.0.1:{server.server_port}"

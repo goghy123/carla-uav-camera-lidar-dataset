@@ -133,6 +133,7 @@ def discover_runs(directory):
         run = Path(parent)
         if re.fullmatch(r"run_\d+", run.name):
             folders.clear()
-            if any((run / sub).is_dir() for sub in ("labels", "pose", "lidar")):
+            # A failed startup can leave empty sensor directories behind.
+            if next((run / "lidar").glob("*.bin"), None) is not None:
                 runs.append(run)
     return sorted(runs)

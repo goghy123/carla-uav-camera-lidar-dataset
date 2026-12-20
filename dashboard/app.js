@@ -52,6 +52,17 @@ async function post(path, data) {
   if (!res.ok) throw Error((await res.json()).error || res.statusText);
   return res;
 }
+async function* events(path,data) {
+  const reader=(await post(path,data)).body.getReader(), decoder=new TextDecoder();
+  let pending="";
+  while (true) {
+    const {done,value}=await reader.read();
+    pending+=decoder.decode(value,{stream:!done});
+    const lines=pending.split("\n"); pending=lines.pop();
+    for (const line of lines) if (line) yield JSON.parse(line);
+    if (done) break;
+  }
+}
 const checks = () => [...$("runs").querySelectorAll("input:checked")];
 function selection() {
   const count = checks().length;
@@ -254,15 +265,7 @@ $("analysisForm").onsubmit=async e=>{
     lock(true); resetResults(); $("status").textContent="";
     $("results").hidden=$("progressPanel").hidden=false; progress(0,"正在准备");
     $("snapshot").textContent=`本次半范围 X / Y / Z ± ${config.xyz.join(" / ")} m · 覆盖率 ≥ ${config.percent}% · ${config.mask?"屏蔽 |Z| > "+config.mask+" m":"全量高度"} · 计数按框次`;
-    const reader=(await post("/analyze",config)).body.getReader(), decoder=new TextDecoder();
-    let pending="";
-    while(true) {
-      const {done,value}=await reader.read();
-      pending+=decoder.decode(value,{stream:!done});
-      const lines=pending.split("\n"); pending=lines.pop();
-      for(const line of lines) if(line) display(JSON.parse(line),config);
-      if(done) break;
-    }
+    for await (const event of events("/analyze",config)) display(event,config);
     if($("global").hidden) throw Error("分析连接中断，请重新分析");
   } catch(err) { $("status").textContent=err.message; $("stage").textContent="分析未完成"; }
   finally { lock(false); }
@@ -280,7 +283,7 @@ function switchView(showMap) {
   $("datasetView").hidden = showMap;
   $("mapView").hidden = !showMap;
   if (showMap && !$("mapView").hasAttribute("src")) $("mapView").src = "/map";
-  document.title = (showMap ? "地图展示" : "点云裁剪分析") + " · CARLA UAV";
+  document.title = (showMap ? "地图展示" : $("recordView").hidden ? "数据集分析" : "数据集录制") + " · CARLA UAV";
 }
 $("datasetTab").onclick = () => switchView(false);
 $("mapTab").onclick = () => switchView(true);

@@ -36,6 +36,71 @@ nav { display: flex; height: 100%; gap: clamp(12px, 2vw, 28px); }
   .bar i { width: 11px; height: 11px; }
 }
 main { padding-bottom: 48px; }
+.datasetModes { display:flex; width:fit-content; margin:16px auto 0; padding:4px; background:#e5dcc4; border-radius:10px; }
+.datasetModes button { display:flex; align-items:center; gap:7px; background:transparent; border:0; border-radius:7px; padding:6px clamp(10px,3vw,20px); min-height:36px; color:#46555e; font-size:14px; }
+.datasetModes button[aria-pressed=true] { background:#fff9e9; box-shadow:0 1px 4px #68543b24; color:#235d80; font-weight:650; }
+.datasetModes svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; }
+.recordHead,.recordRow,#recordView aside label { display:flex; align-items:center; gap:10px; }
+.recordHead { padding-block:20px; flex-wrap:wrap; gap:6px 16px; }
+.recordHead h1 { font-size:26px; }
+.recordDetail,#recordStatus,.recordFields label { color:var(--muted); font-size:14px; }
+.recordHead button { margin-left:auto; }
+.recordLayout { display:grid; grid-template-columns:220px minmax(0,1fr); align-items:start; gap:18px; }
+.recordLayout aside,#mapCards article { background:#fff9e9; border:1px solid #d4cbb1; border-radius:14px; padding:16px; min-width:0; }
+.recordLayout aside { position:sticky; top:12px; max-height:calc(100dvh - 24px); overflow:auto; }
+.recordRow { justify-content:space-between; }
+.recordLayout h2 { font-size:18px; overflow-wrap:anywhere; }
+#mapChecks,#weatherChecks { border-bottom:1px solid #ddd4bd; padding:6px 0 10px; margin-bottom:12px; }
+.recordLayout aside h2 { border-bottom:1px solid #ddd4bd; padding-bottom:10px; margin-bottom:10px; }
+#weatherChecks { display:grid; grid-template-columns:1fr 1fr; }
+.recordLayout h3 { font-size:16px; }
+#recordView aside label { min-height:30px; cursor:pointer; overflow-wrap:anywhere; }
+#recordView aside label:hover { color:var(--teal); background:#f3efdf; }
+#recordView aside label:has(:disabled) { cursor:default; color:var(--muted); }
+#liveBar { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
+#liveBar:has(#stopActions:not([hidden])) { position:sticky; top:0; z-index:2; background:#fff9e9; border:1px solid #d4cbb1; border-radius:10px; padding:10px 16px; }
+#liveBar:has(#stopActions:not([hidden])) + .recordLayout aside { top:90px; max-height:calc(100dvh - 102px); }
+#liveBar > div { min-width:0; overflow-wrap:anywhere; }
+#simulatorState { font-size:14px; font-weight:500; }
+#stopActions { display:flex; flex-wrap:wrap; gap:10px; }
+#stopActions button { border-radius:7px; }
+#stopAll { color:#a02925; border-color:currentColor; }
+#stopAll:hover:enabled { background:#fbe6e3; }
+#recordView #batchNumber { width:82px; padding:6px; text-align:center; }
+#batchNumber.mixed { background:#ecebe6; border-color:#c3c4bf; font-size:13px; }
+#batchNumber::placeholder { color:#565d5b; }
+#suggestNumber { width:100%; margin-top:8px; font-size:14px; min-height:32px; padding:3px; }
+#recordAll { width:100%; margin-top:14px; }
+#recordStatus:not(:empty) { margin-top:3px; }
+#mapCards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,278px),1fr)); gap:14px; }
+#mapCards article { position:relative; overflow:hidden; padding-bottom:20px; }
+#mapCards button,#reloadMaps { padding:5px 14px; min-height:34px; font-size:14px; border-radius:7px; }
+#mapCards [data-state=active] button,#mapCards [data-state=done] button { background:#b33236; color:white; border-color:transparent; opacity:1; }
+#mapCards [data-state=done] button { background:var(--green); }
+.recordFields { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:10px 0 12px; }
+.recordFields label { min-width:0; }
+#mapCards input,#mapCards select { margin-top:4px; padding:4px 8px; min-height:34px; font:15px/1.5 var(--mono); border-radius:6px; }
+.recordPath { overflow-wrap:anywhere; font:14px/1.4 var(--mono); }
+.recordPath span { white-space:nowrap; }
+.weatherLine { display:flex; justify-content:space-between; gap:8px; font-size:13px; margin-top:7px; color:var(--muted); }
+.weatherLine[data-state=done] { color:var(--teal); }
+.weatherLine[data-state=active],.weatherLine[data-state=failed] { color:#a02925; }
+.recordDetail { margin-top:8px; gap:6px; overflow-wrap:anywhere; }
+.recordDetail span:last-child { white-space:nowrap; }
+#mapCards [aria-invalid=true] { border-color:#aa322d; }
+.recordError { color:#a02925; }
+#mapCards progress { position:absolute; bottom:0; left:0; width:100%; height:5px; border:0; appearance:none; background:#e5dcc4; }
+#mapCards progress::-webkit-progress-bar { background:#e5dcc4; }
+#mapCards progress::-webkit-progress-value { background:var(--teal); }
+#mapCards progress::-moz-progress-bar { background:var(--teal); }
+@media(max-width:780px) {
+  .recordLayout { grid-template-columns:minmax(0,1fr); }
+  .recordLayout aside { position:static; max-height:none; }
+  #mapChecks { display:grid; grid-template-columns:repeat(auto-fit,minmax(118px,1fr)); }
+  #weatherChecks { grid-template-columns:repeat(auto-fit,minmax(100px,1fr)); }
+  #liveBar:has(#stopActions:not([hidden])) + .recordLayout aside { max-height:none; }
+  .recordHead h1 { font-size:22px; }
+}
 .overview { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding-block: 32px; }
 h1, h2, h3, h4, p, figure { margin: 0; }
 h1 { font-size: clamp(32px, 3vw, 44px); letter-spacing: -.02em; line-height: 1.25; }

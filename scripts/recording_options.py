@@ -15,6 +15,9 @@ def parse_args(argv=None, batch=False):
     parser.add_argument("--weather", choices=(*WEATHERS, "all") if batch else WEATHERS,
                         default="all" if batch else None)
     parser.add_argument("--route-file", help="Route YAML, absolute or relative to configs/")
+    if not batch:
+        parser.add_argument("--route-digest", help=argparse.SUPPRESS)
+        parser.add_argument("--staging-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--cruise-speed-mps", type=float, help="Override straight-line ground speed")
     parser.add_argument("--num-frames", type=int, help="Positive sample count, or -1 for full route")
     parser.add_argument("--plan-only", action="store_true", help="Save plans without connecting to CARLA")

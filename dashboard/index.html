@@ -1,13 +1,18 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="data:,"><title>点云裁剪分析 · CARLA UAV</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<link rel="icon" href="data:,"><title>数据集分析 · CARLA UAV</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/recording.js"></script></head>
 <body>
 <header><div class="bar"><strong><i aria-hidden="true"></i>CARLA UAV</strong><nav aria-label="工作区">
-<button id="datasetTab" aria-pressed="true" aria-controls="datasetView">数据集分析</button>
+<button id="datasetTab" aria-pressed="true" aria-controls="datasetView">数据集</button>
 <button id="mapTab" aria-pressed="false" aria-controls="mapView">地图展示</button>
 </nav></div></header>
 <main id="datasetView">
+<div class="datasetModes" role="group" aria-label="数据集功能">
+<button id="analysisMode" aria-pressed="true" aria-controls="analysisView"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 16v-5m6 5V4m6 12V8"/></svg>数据集分析</button>
+<button id="recordMode" aria-pressed="false" aria-controls="recordView"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></svg>数据集录制</button>
+</div>
+<div id="analysisView">
 <div class="overview"><div class="heading">
 <h1>点云裁剪分析</h1>
 <p class="intro">以雷达的地面垂足为原点，对比中心点与三维覆盖率的筛选结果。</p>
@@ -30,6 +35,40 @@
 <div id="progressPanel" hidden><div class="progressText"><span id="stage"></span><strong id="pct"></strong></div><progress id="progress" max="100" value="0" aria-label="分析进度"></progress></div>
 <section id="results" hidden><div class="sectionHead"><h2>航次结果</h2><a id="toGlobal" href="#global" hidden>查看全局推荐 ↓</a></div><p class="intro" id="snapshot"></p><div id="reports"></div></section>
 <section id="global" class="global" tabindex="-1" hidden></section>
+</div>
+<section id="recordView" hidden aria-label="数据集录制">
+  <div class="recordHead">
+    <h1>数据集录制</h1>
+    <button id="reloadMaps">刷新地图</button>
+  </div>
+  <div id="liveBar">
+    <div><strong id="simulatorState" role="status">正在检测模拟器…</strong>
+    <p id="recordStatus" role="status"></p></div>
+    <div id="stopActions" hidden>
+      <button id="stopOne" title="停止并清理当前项数据，继续下一项">停止录制</button>
+      <button id="stopAll" title="停止并清理当前项数据，取消全部等待项">终止全部队列</button>
+    </div>
+  </div>
+  <div class="recordLayout">
+    <aside>
+      <h2>一键设置</h2>
+      <div class="recordRow"><h3>录制天气</h3><label><input type="checkbox" id="allWeather" aria-label="全选天气">全选</label></div>
+      <div id="weatherChecks">
+        <label><input type="checkbox" value="clear" checked>白天</label>
+        <label><input type="checkbox" value="overcast">阴天</label>
+        <label><input type="checkbox" value="night">夜间</label>
+        <label><input type="checkbox" value="dawn">黎明</label>
+        <label><input type="checkbox" value="rain">雨天</label>
+      </div>
+      <div class="recordRow"><h3>录制地图</h3><label><input type="checkbox" id="allMaps" aria-label="全选地图">全选</label></div>
+      <div id="mapChecks"></div>
+      <label class="recordRow" for="batchNumber">统一保存编号<input id="batchNumber" inputmode="numeric" maxlength="9" autocomplete="off"></label>
+      <button id="suggestNumber" hidden></button>
+      <button id="recordAll" class="primary" disabled>一键录制</button>
+    </aside>
+    <div id="mapCards"></div>
+  </div>
+</section>
 </main>
 <iframe hidden id="mapView" title="地图展示与路网分析"></iframe>
 </body></html>

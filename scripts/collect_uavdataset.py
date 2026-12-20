@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 from ruamel.yaml import YAML
 
-from inspection_flight import build_inspection_plan
+from inspection_flight import JUNCTIONS, build_inspection_plan
 from uav_motion import scene_index
 from recording_options import parse_args, run_directory
 
@@ -127,7 +127,7 @@ def validate_route_schema(route_root, route_path):
     return route
 
 
-def load_config(route_file_override=None, cruise_override=None):
+def load_config(route_file_override=None, cruise_override=None, route_bytes=None):
     config = load_yaml(CONFIG_PATH)
 
     route_file = route_file_override or config["uav"]["route_file"]
@@ -138,7 +138,7 @@ def load_config(route_file_override=None, cruise_override=None):
             f"\nRoute YAML does not exist:\n{route_path}"
         )
 
-    route_config = load_yaml(route_path)
+    route_config = load_yaml(route_path) if route_bytes is None else YAML().load(route_bytes.decode("utf-8"))
     route = validate_route_schema(route_config, route_path)
 
     config["uav"]["route_file"] = str(route_file)
@@ -625,16 +625,16 @@ class UAVRoute:
             )
 
         observation = None
-        if self.map_name == "TestMap":
+        if self.map_name not in JUNCTIONS:
             # A custom route carries its own observation point in the second anchor.
             if len(route["anchors"]) < 3:
-                raise ValueError("TestMap requires a start, a junction observation anchor and an end")
+                raise ValueError(f"{self.map_name} requires a start, a junction observation anchor and an end")
             anchor = route["anchors"][1]
             target = np.array([anchor[k] for k in "xyz"])
             distances = np.linalg.norm(np.asarray(self.points) - target, axis=1)
             index = int(np.argmin(distances))
             if distances[index] > 0.5:
-                raise ValueError("TestMap observation anchor is not on the planned path")
+                raise ValueError(f"{self.map_name} observation anchor is not on the planned path")
             observation = (float(self.cumulative_distances[index]), anchor["road_id"])
         self.motion_plan, self.inspection = build_inspection_plan(self, self.speed, observation)
 
@@ -1210,7 +1210,7 @@ def spawn_traffic(
     )
 
     spawn_points = reference_map.get_spawn_points()
-    if route.map_name == "TestMap":
+    if route.map_name not in JUNCTIONS:
         # Keep the collector as the only clock owner. Seed traffic near the flight
         # corridor, outside intersections, using the map's own spawn transforms.
         stations = np.arange(0, route.total_length, 50.0)
@@ -1224,7 +1224,7 @@ def spawn_traffic(
 
         spawn_points = [s for s in spawn_points if in_corridor(s)]
         if not spawn_points:
-            raise RuntimeError("No TestMap vehicle spawns near this inspection route")
+            raise RuntimeError(f"No {route.map_name} vehicle spawns near this inspection route")
     rng.shuffle(spawn_points)
 
     requested_number = int(config["num_vehicles"])
@@ -3478,9 +3478,21 @@ def prepare_world_for_route(
 
 ########################## 程序入口：读取配置并启动工具 ################################
 
+class RecordingStopped(Exception):
+    """Dashboard stop at a transit tick or a complete sample boundary."""
+
+
 def main(route_file_override=None, options=None, load_batch_maps=False):
     options = options or parse_args([])
-    config = load_config(route_file_override or options.route_file, options.cruise_speed_mps)
+    route_file = route_file_override or options.route_file
+    route_bytes = None
+    if getattr(options, "route_digest", None):
+        route_bytes = (CONFIG_PATH.parent / route_file).read_bytes()
+        if hashlib.sha256(route_bytes).hexdigest() != options.route_digest:
+            raise ValueError("排队期间路线已修改，请刷新后重新录制")
+    config = load_config(route_file, options.cruise_speed_mps, route_bytes)
+    if route_bytes is not None:
+        config["simulation"]["auto_load_route_map"] = False
     if load_batch_maps:
         config["simulation"]["auto_load_route_map"] = True
     flight_cfg = config["carlaair"]
@@ -3537,16 +3549,29 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
 
     output_root = (PROJECT_ROOT / str(output_cfg["root"])).resolve()
     scene_dir = run_directory(output_root, route.map_name, options.weather, options.run_id)
+    run_key = scene_dir.relative_to(output_root).as_posix()
+    staging = getattr(options, "staging_dir", None)
+    if staging is not None:
+        if route_bytes is None or staging.resolve().parent != output_root or not staging.name.startswith(".recording-"):
+            raise ValueError("Invalid dashboard staging directory")
+        scene_dir = staging / "capture"
+
+    def check_stop():
+        if staging is not None and (staging / "stop").exists():
+            raise RecordingStopped()
+
     if scene_dir.exists() and (not scene_dir.is_dir() or any(scene_dir.iterdir())):
         raise FileExistsError(f"Refusing to mix recordings in nonempty directory: {scene_dir}")
-    scene_dir.mkdir(parents=True, exist_ok=True)
-    run_key = scene_dir.relative_to(output_root).as_posix()
+    scene_dir.mkdir(parents=True, exist_ok=route_bytes is None)
     print(f"Output: {scene_dir}")
     for name, data in (("motion_plan.json", {"fps": FPS, "frames": route.motion_plan, "inspection": route.inspection}),
                        ("scenes.json", scene_index(route.motion_plan, FPS))):
         with (scene_dir / name).open("x", encoding="utf-8") as stream:
             json.dump(data, stream, indent=2, allow_nan=False)
-    shutil.copyfile(uav_cfg["route_source"], scene_dir / "route.yaml")
+    if route_bytes is None:
+        shutil.copyfile(uav_cfg["route_source"], scene_dir / "route.yaml")
+    else:
+        (scene_dir / "route.yaml").write_bytes(route_bytes)
     with (scene_dir / "config.yaml").open("w", encoding="utf-8") as stream:
         YAML().dump(config, stream)
     if options.plan_only:
@@ -3557,7 +3582,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
         flight_cfg["carla_host"],
         int(flight_cfg["carla_port"]),
     )
-    client.set_timeout(90.0 if route.map_name == "TestMap" else 20.0)
+    client.set_timeout(90.0 if route.map_name not in JUNCTIONS else 20.0)
 
     AUTO_LOAD_ROUTE_MAP = bool(
         sim_cfg.get("auto_load_route_map", True)
@@ -3576,8 +3601,8 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
         expected = carla.Location(**{key:anchor[key] for key in "xyz"})
         if lane is None or lane.transform.location.distance(expected) > 0.5:
             raise ValueError(f"Anchor {anchor} disagrees with the active OpenDRIVE")
-        if route.map_name == "TestMap" and index == 1 and not lane.is_junction:
-            raise ValueError("TestMap observation anchor must lie on a junction road")
+        if route.map_name not in JUNCTIONS and index == 1 and not lane.is_junction:
+            raise ValueError(f"{route.map_name} observation anchor must lie on a junction road")
     recorded_phases = []
 
     server_version = client.get_server_version()
@@ -3614,14 +3639,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
 
     ########################## 输出：准备数据集目录和文件 ################################
 
-    output_root = (
-        PROJECT_ROOT
-        / str(output_cfg["root"])
-    )
-
     scene_name = run_key
-
-    scene_dir = output_root / scene_name
     rgb_dir = scene_dir / "rgb"
     lidar_dir = scene_dir / "lidar"
     pose_dir = scene_dir / "pose"
@@ -3708,20 +3726,16 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
         from carlaair_flight import CarlaAirFlight, ClockStartNotReady
 
         flight = CarlaAirFlight(world, flight_cfg, FPS)
+        flight.check_stop = check_stop
+        check_stop()
         if route.map_name == "TestMap":
             settings = json.loads(flight.client.getSettingsString())
             spawn = settings["Vehicles"][flight.vehicle_name]
             if [spawn.get(key) for key in "XYZ"] != [0, 0, -11]:
                 raise RuntimeError("Launch TestMap with scripts/start_carlaair_source.ps1 -Map TestMap")
 
-        weather_values = dict(config["weather"]["presets"][options.weather])
-        world.set_weather(carla.WeatherParameters(**weather_values))
-        applied_weather = world.get_weather()
-        weather_values = {key: float(getattr(applied_weather, key)) for key in (
-            "cloudiness", "precipitation", "precipitation_deposits", "wetness",
-            "wind_intensity", "sun_altitude_angle", "sun_azimuth_angle", "fog_density",
-            "fog_distance", "fog_falloff", "scattering_intensity", "mie_scattering_scale",
-            "rayleigh_scattering_scale", "dust_storm")}
+        preset = dict(config["weather"]["presets"][options.weather])
+        world.set_weather(carla.WeatherParameters(**preset))
 
         settings = world.get_settings()
         settings.synchronous_mode = True
@@ -3751,7 +3765,21 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
         ########################## 交通：生成和管理车辆、行人及其控制器 ################################
 
         route_start = route.pose_at_frame(0)
+        check_stop()
         transit_z = flight.takeoff_to_hover(route_start)
+
+        # CARLA sets weather asynchronously. Read it after takeoff ticks, before
+        # spawning traffic, so metadata cannot capture the previous weather.
+        applied_weather = world.get_weather()
+        for key, expected in preset.items():
+            actual = float(getattr(applied_weather, key))
+            if not math.isclose(actual, expected, abs_tol=1e-4):
+                raise RuntimeError(f"{options.weather} 天气未生效，{key} 期望 {expected}，实际 {actual}")
+        weather_values = {key: float(getattr(applied_weather, key)) for key in (
+            "cloudiness", "precipitation", "precipitation_deposits", "wetness",
+            "wind_intensity", "sun_altitude_angle", "sun_azimuth_angle", "fog_density",
+            "fog_distance", "fog_falloff", "scattering_intensity", "mie_scattering_scale",
+            "rayleigh_scattering_scale", "dust_storm")}
 
         allowed_classes = set(
             ann_cfg.get(
@@ -4440,6 +4468,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
         i = k = 0
         previous_sample = None
         while (i < NUM_FRAMES or dynamic_length) and k < route.required_frames():
+            check_stop()
             ########################## UAV 和传感器姿态：记录每帧位姿 ################################
 
             uav_tf = route.pose_at_frame(k)
@@ -4905,6 +4934,13 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
             )
             print("Actual endpoint settled:", metadata["endpoint_settled"])
 
+    except RecordingStopped:
+        print("Recording stopped by dashboard.", flush=True)
+        if metadata is not None:
+            metadata.update(recording_complete=False, recording_stopped=True)
+            if last_saved >= 0:
+                (scene_dir / "scenes.json").write_text(
+                    json.dumps(scene_index(recorded_phases, FPS), indent=2), encoding="utf-8")
     except Exception as exc:
         if flight is not None and metadata is not None and not metadata["recording_complete"]:
             metadata["recording_error"] = str(exc)
@@ -4927,6 +4963,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
                     pass
 
         if flight is not None:
+            flight.check_stop = None
             try:
                 flight.end_capture()
             except Exception as exc:
@@ -4957,15 +4994,21 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
 
         if destroy_ids:
             try:
-                client.apply_batch(
+                responses = client.apply_batch_sync(
                     [
                         carla.command.DestroyActor(
                             actor_id
                         )
                         for actor_id
                         in destroy_ids
-                    ]
+                    ], False
                 )
+                # A stale client snapshot can still contain actors already removed by
+                # Traffic Manager. The server distinguishes these from destroy failures.
+                failed = [(i, r.error) for i, r in zip(destroy_ids, responses)
+                          if r.error and r.error != "unable to destroy actor: not found"]
+                if failed:
+                    print("WARNING: actor cleanup failed:", failed)
             except RuntimeError as exc:
                 print(
                     "WARNING: actor cleanup failed:",

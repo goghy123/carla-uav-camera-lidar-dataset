@@ -59,12 +59,10 @@ def catalog(raw="", custom=False):
             if (candidate / "Carla/Maps").is_dir():
                 root = candidate
                 break
-        routes = {p.name for p in ROUTES.iterdir() if p.is_dir()}
-        names = routes.intersection({"Town01", "Town02", "Town03", "Town04",
-                                     "Town05", "Town06", "Town07", "Town10HD"})
+        names = {"Town01", "Town02", "Town03", "Town04", "Town05", "Town06", "Town07", "Town10HD"}
         paths = sorted(p for p in (root / "Carla/Maps").rglob("*.xodr") if p.stem in names)
     if not paths:
-        raise ValueError("未找到 .xodr 地图" if custom else "未找到匹配 configs/routes 的官方地图，请检查 Content 目录")
+        raise ValueError("未找到 .xodr 地图" if custom else "未找到官方地图，请检查 Content 目录")
     return dict(root=str(root), maps=[dict(name=p.stem, path=str(p)) for p in paths])
 
 
