@@ -624,7 +624,19 @@ class UAVRoute:
                 "scripts/route_editor.py and inspect the route."
             )
 
-        self.motion_plan, self.inspection = build_inspection_plan(self, self.speed)
+        observation = None
+        if self.map_name == "TestMap":
+            # A custom route carries its own observation point in the second anchor.
+            if len(route["anchors"]) < 3:
+                raise ValueError("TestMap requires a start, a junction observation anchor and an end")
+            anchor = route["anchors"][1]
+            target = np.array([anchor[k] for k in "xyz"])
+            distances = np.linalg.norm(np.asarray(self.points) - target, axis=1)
+            index = int(np.argmin(distances))
+            if distances[index] > 0.5:
+                raise ValueError("TestMap observation anchor is not on the planned path")
+            observation = (float(self.cumulative_distances[index]), anchor["road_id"])
+        self.motion_plan, self.inspection = build_inspection_plan(self, self.speed, observation)
 
     @staticmethod
     def _map_short_name(world_map):
@@ -1149,6 +1161,8 @@ def spawn_traffic(
     config,
     random_seed,
     allowed_classes,
+    reference_map,
+    route,
 ):
     if not config["enabled"]:
         print("Traffic disabled.")
@@ -1195,7 +1209,22 @@ def spawn_traffic(
         1 for bp in vehicle_bps if blueprint_base_type(bp) == "bus"
     )
 
-    spawn_points = world.get_map().get_spawn_points()
+    spawn_points = reference_map.get_spawn_points()
+    if route.map_name == "TestMap":
+        # Keep the collector as the only clock owner. Seed traffic near the flight
+        # corridor, outside intersections, using the map's own spawn transforms.
+        stations = np.arange(0, route.total_length, 50.0)
+        corridor = np.array([route.road_point_at_distance(s)[:2] for s in [*stations, route.total_length]])
+        def in_corridor(spawn):
+            p = spawn.location
+            if np.min(np.linalg.norm(corridor - [p.x, p.y], axis=1)) > 500:
+                return False
+            lane = reference_map.get_waypoint(p, project_to_road=False)
+            return lane is not None and not lane.is_junction
+
+        spawn_points = [s for s in spawn_points if in_corridor(s)]
+        if not spawn_points:
+            raise RuntimeError("No TestMap vehicle spawns near this inspection route")
     rng.shuffle(spawn_points)
 
     requested_number = int(config["num_vehicles"])
@@ -3400,6 +3429,10 @@ def prepare_world_for_route(
         print(f"\nCARLA 地图已匹配路线：{current_map}")
         return world
 
+    if "TestMap" in (current_map, route.map_name):
+        raise RuntimeError(f"Restart scripts/start_carlaair_source.ps1 -Map {route.map_name} "
+                           "to use the correct map-specific SimpleFlight spawn.")
+
     if not auto_load_route_map:
         route.validate_world_map(world.get_map())
         return world
@@ -3524,7 +3557,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
         flight_cfg["carla_host"],
         int(flight_cfg["carla_port"]),
     )
-    client.set_timeout(20.0)
+    client.set_timeout(90.0 if route.map_name == "TestMap" else 20.0)
 
     AUTO_LOAD_ROUTE_MAP = bool(
         sim_cfg.get("auto_load_route_map", True)
@@ -3538,11 +3571,13 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
     original_settings = world.get_settings()
     original_weather = world.get_weather()
     reference_map = world.get_map()
-    for anchor in uav_cfg["route"]["anchors"]:
+    for index, anchor in enumerate(uav_cfg["route"]["anchors"]):
         lane = reference_map.get_waypoint_xodr(anchor["road_id"], anchor["lane_id"], anchor["s"])
         expected = carla.Location(**{key:anchor[key] for key in "xyz"})
         if lane is None or lane.transform.location.distance(expected) > 0.5:
             raise ValueError(f"Anchor {anchor} disagrees with the active OpenDRIVE")
+        if route.map_name == "TestMap" and index == 1 and not lane.is_junction:
+            raise ValueError("TestMap observation anchor must lie on a junction road")
     recorded_phases = []
 
     server_version = client.get_server_version()
@@ -3552,7 +3587,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
     print("CARLA server version :", server_version)
 
     if client_version != server_version:
-        raise RuntimeError("Use the carla wheel bundled with the CarlaAir server")
+        raise RuntimeError("Use the matching CARLA client (carlaairbuild for source, carlaair for release)")
     tm_port = int(
         traffic_cfg["tm_port"]
     )
@@ -3673,6 +3708,11 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
         from carlaair_flight import CarlaAirFlight, ClockStartNotReady
 
         flight = CarlaAirFlight(world, flight_cfg, FPS)
+        if route.map_name == "TestMap":
+            settings = json.loads(flight.client.getSettingsString())
+            spawn = settings["Vehicles"][flight.vehicle_name]
+            if [spawn.get(key) for key in "XYZ"] != [0, 0, -11]:
+                raise RuntimeError("Launch TestMap with scripts/start_carlaair_source.ps1 -Map TestMap")
 
         weather_values = dict(config["weather"]["presets"][options.weather])
         world.set_weather(carla.WeatherParameters(**weather_values))
@@ -3726,6 +3766,8 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
             config=traffic_cfg,
             random_seed=RANDOM_SEED,
             allowed_classes=allowed_classes,
+            reference_map=reference_map,
+            route=route,
         )
         for vehicle in vehicles:
             traffic_manager.update_vehicle_lights(vehicle, True)
@@ -4349,7 +4391,7 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
                                          max_raw_ms=0., max_mapped_ms=0.)
         metadata.update(traffic_seed=RANDOM_SEED, landing_status="pending",
                         route_sha256=hashlib.sha256((scene_dir/"route.yaml").read_bytes()).hexdigest(),
-                        map_opendrive_sha256=hashlib.sha256(world.get_map().to_opendrive().encode()).hexdigest(),
+                        map_opendrive_sha256=hashlib.sha256(reference_map.to_opendrive().encode()).hexdigest(),
                         split_group=route.name, T_body_lidar=lidar_mount_matrix.tolist(),
                         coordinates={"carla_world": "LH +x reference forward +y right +z up",
                                      "carla_body_and_lidar": "LH forward/right/up",

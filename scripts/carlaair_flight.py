@@ -81,6 +81,12 @@ class CarlaAirFlight:
         transit_z = max(spawn[2], target[2]) + self.transit_height
         self.fly_to(np.array([spawn[0], spawn[1], transit_z]), reference.rotation.yaw)
         self.client.hoverAsync(vehicle_name=self.vehicle_name)
+        self.transit_tick()
+        actual = xyz(self.actor.get_location())
+        estimated = ned_xyz(self.state().kinematics_estimated.position)
+        if (actual[2] <= spawn[2] + 1.0 or
+                np.linalg.norm(estimated - (actual * self.ned_sign + self.ned_offset)) > self.START_POSITION_TOLERANCE_M):
+            raise RuntimeError("CARLA and SimpleFlight disagree after takeoff. Check the map's spawn settings.")
         print(f"UAV holding above spawn at world z={transit_z:.1f} m before traffic generation.")
         return transit_z
 
@@ -129,6 +135,8 @@ class CarlaAirFlight:
         self.fly_to(target, reference.rotation.yaw)
         self.previous_reference = target
         self.step_worker = ThreadPoolExecutor(max_workers=1)
+        # Bind the RPC event loop on its worker before the first timed physics step.
+        self.step_worker.submit(self.connect_step_client).result(timeout=10)
         self.client.simPause(True)
         state = self.state()
         kinematics = state.kinematics_estimated
@@ -156,9 +164,12 @@ class CarlaAirFlight:
             self.horizontal = HorizontalCommand(ned_xyz(kinematics.linear_velocity)[:2], self.dt)
         return start
 
+    def connect_step_client(self):
+        self.step_client = self.airsim.MultirotorClient(**self.rpc_options)
+        if not self.step_client.ping():
+            raise RuntimeError("AirSim physics step RPC is unavailable")
+
     def advance_physics(self, seconds):
-        if self.step_client is None:
-            self.step_client = self.airsim.MultirotorClient(**self.rpc_options)
         self.step_client.simContinueForTime(seconds)
 
     def tick(self):

@@ -44,9 +44,9 @@ def sample_counter(saved, total):
     return f"saved={saved}/{total} [{'#'*filled}{'-'*(16-filled)}]"
 
 
-def build_inspection_plan(route, cruise):
+def build_inspection_plan(route, cruise, observation=None):
     fps = route.fps
-    stop, road_id = JUNCTIONS[route.map_name]
+    stop, road_id = observation if observation is not None else JUNCTIONS[route.map_name]
     if fps != 10 or not 0 < stop < route.total_length:
         raise ValueError("Inspection flights require 10 Hz and the saved junction on this route")
     # Use 2 m chords to suppress sub-sample heading reversals at saved anchors.

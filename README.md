@@ -123,13 +123,33 @@ python -m pip install -r requirements.txt
 
 ### 前期准备
 
-在一个终端启动待录制的地图，交通由采集器统一生成。
+**预编译版**　启动待录制的地图，采集使用 `carlaair` 环境。交通由采集器统一生成。
 
 ```powershell
 ..\CarlaAir-v0.1.7-Windows11-x86_64\StartCarlaAir.bat Town10HD --no-traffic
 ```
 
-在另一个终端激活 `carlaair` 环境。录制参数集中在 `configs/UAVdataset.yaml`，路线文件保存在 `configs/routes/<地图名>/`，原路线统一为 `001.yaml`。
+**Windows 源码版**　同级目录需要已编译的 `UE426`、`CarlaAir`，以及指向 `Carla916` 同名目录的 Maps、Static、Goghy 联接。使用安装了本地编译 wheel 的 `carlaairbuild` 环境，保留源码版的 CARLA 客户端。关闭其他 UE 编辑器和仿真进程后，从项目根目录启动。
+
+```powershell
+conda activate carlaairbuild
+.\scripts\start_carlaair_source.ps1 -Map Town10HD
+```
+
+启动脚本会输出进程号和 UE 日志路径。等日志出现 `Drone pawn registered with CARLA` 且无人机落稳，再在同一环境运行采集命令。脚本使用 UE4Editor 的 `-game` 模式，无需 Cook 或打包。不要同时开启 Carla916 编辑共享地图，也不要运行其他推进仿真时钟的车流脚本。
+
+下例对晴天进行 400 帧试录。已有同名非空目录时请换一个 `--run-id`。短段验收检查 `data_valid`、`integrity`、`sync` 和 `landing`，全程标志只用于完整航次。
+
+```powershell
+python scripts/collect_uavdataset.py --route-file routes/Town10HD/001.yaml --weather clear --num-frames 400 --output-root dataset/trials --run-id run_0002
+python scripts/inspect_carlaair_run.py --scene dataset/trials/Town10HD_clear/run_0002
+```
+
+**TestMap**　等上一次采集显示 `Cleanup complete.`，关闭仿真窗口，再用 `.\scripts\start_carlaair_source.ps1 -Map TestMap` 直接启动。命令中的路线换为 `routes/TestMap/001.yaml`，验收目录换为 `TestMap_clear` 对应航次。启动脚本从源码模板生成独立的 SimpleFlight 设置，使用当前路面验证过的 NED 出生位置 `(0, 0, -11)`，不改用户设置。跨 TestMap 切图需要重启以应用对应出生位置。
+
+TestMap 路线至少需要三个锚点，第二个锚点应位于实际路口连接车道上，作为巡检观察点。车辆使用路线附近 500 m 内的非路口出生点，仍由同一个采集进程控制 Traffic Manager。默认批量任务仍只包括八张官方地图。
+
+**共用配置**　录制参数集中在 `configs/UAVdataset.yaml`，路线文件保存在 `configs/routes/<地图名>/`，原路线统一为 `001.yaml`。
 
 - `carlaair.cruise_speed_mps` 设置直线目标地速，`uav.route_file` 选择默认路线。
 - `traffic.num_vehicles` 设置全图请求生成的车辆数，默认 500。`traffic.bus_spawn_weight` 调整巴士蓝图的抽样权重，实际生成数量见航次元数据。交通热身默认 60 个仿真秒。
@@ -178,7 +198,7 @@ python scripts/route_editor.py
 
 > **提醒**　回放 `Town10HD` 时，请留意进度 `540/2135` 至 `569/2135` 的桥面路段，部分桥下车辆有 LiDAR 回波，但在 RGB 中仅露出很小一部分或完全不可见。整理数据时，请结合两侧视图逐帧核对，仅手动删除确认需要剔除的桥下车辆实例标注，保留同帧其他目标。
 
-以 Town10HD 晴天全程为例，在项目根目录执行：
+以 Town10HD 晴天全程为例，在项目根目录激活对应环境后执行。以下示例使用预编译版，源码版将环境名换成 `carlaairbuild`。
 
 ```powershell
 conda activate carlaair
