@@ -8,12 +8,11 @@ import sys
 import webbrowser
 
 sys.dont_write_bytecode = True
-import numpy as np
 
 import maps
 import imagery
-from geometry import discover_runs
-from statistics_crop import analyze
+from geometry import crop_bounds, discover_runs, height_range
+from statistics_crop import analyze, cache_path, combined, inspect_run, read_cache, save_cache
 
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent / "scripts"))
@@ -24,14 +23,28 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
+DEFAULTS = dict(xyz=[43.565, 43.565, -2.123, 2.123], percent=90., mask=[None, None])
+
+
 def parameters(data):
-    xyz = np.asarray(data["xyz"], dtype=np.float32)
-    level, mask = float(data["percent"]), float(data["mask"])
-    if xyz.shape != (3,) or not np.isfinite(xyz).all() or min(xyz) <= 0:
-        raise ValueError("X、Y、Z 半范围均须为有限正数")
-    if not 0 <= level <= 100 or not np.isfinite(mask) or mask < 0:
-        raise ValueError("覆盖率须在 0–100% 内，Z 屏蔽距离须为有限非负数")
-    return xyz, level, mask
+    xyz = list(map(float, data["xyz"]))
+    mask = [None if v is None else float(v) for v in data["mask"]]
+    level = float(data["percent"])
+    if not 0 <= level <= 100:
+        raise ValueError("覆盖率须在 0–100% 内")
+    if len(xyz) != 4 or len(mask) != 2:
+        raise ValueError("请指定 Z 下限和上限")
+    return dict(xyz=xyz, percent=level, mask=mask), crop_bounds(*xyz), level, height_range(*mask)
+
+
+def scan_run(path, root, config):
+    scene = path.parent.name
+    base, _, weather = scene.rpartition("_")
+    map_name = base if base and weather in recording.WEATHERS else scene
+    name = path.relative_to(root).as_posix()
+    if "/" not in name:
+        name = f"{scene}/{path.name}"
+    return dict(id=str(path), name=name, map=map_name, **inspect_run(path, config))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -129,20 +142,34 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("请选择文件夹")
                 runs = discover_runs(root)
                 self.server.allowed.update(map(str, runs))
-                self.reply(encode(dict(directory=str(root), runs=[
-                    dict(id=str(r), name=r.relative_to(root).as_posix() if r != root
-                         else f"{r.parent.name}/{r.name}") for r in runs])))
-            elif self.path in ("/analyze", "/play"):
-                half, level, mask = parameters(data)
+                self.server.directories.add(str(root))
+                saved = read_cache(cache_path("settings", str(root)))
+                try:
+                    config = parameters(data.get("config") or saved or DEFAULTS)[0]
+                except (ValueError, KeyError, TypeError):
+                    config = DEFAULTS
+                self.reply(encode(dict(directory=str(root), config=config,
+                                       runs=[scan_run(r, root, config) for r in runs])))
+            elif self.path in ("/analyze", "/play", "/summary"):
+                config, bounds, level, mask = parameters(data)
                 ids = list(dict.fromkeys(data["runs"]))
                 if not ids or not all(i in self.server.allowed for i in ids):
                     raise ValueError("请先选择目录并勾选航次")
+                if self.path == "/summary":
+                    stamps = data["stamps"]
+                    if len(ids) != len(stamps) or not all(isinstance(v, str) for v in stamps):
+                        raise ValueError("航次与缓存不匹配")
+                    self.reply(encode(combined(ids, stamps, config, level, mask)))
+                    return
                 if self.path == "/play":
                     if len(ids) != 1 or data["rule"] not in ("center", "coverage"):
                         raise ValueError("请选择一个航次和回放规则")
                     cmd = [sys.executable, "-B", str(HERE / "player.py"), "--scene", ids[0],
-                           "--x", str(float(half[0])), "--y", str(float(half[1])),
-                           "--z", str(float(half[2])), "--mask", str(mask)]
+                           "--x", str(config["xyz"][0]), "--y", str(config["xyz"][1]),
+                           "--z-min=" + str(config["xyz"][2]), "--z-max=" + str(config["xyz"][3])]
+                    for option, value in zip(("--mask-min", "--mask-max"), config["mask"]):
+                        if value is not None:
+                            cmd.append(f"{option}={value}")
                     if data["rule"] == "coverage":
                         cmd.extend(["--IOU", str(level)])
                     if not (Path(ids[0]) / "calibration.json").is_file():
@@ -153,9 +180,11 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("回放窗口未能启动，请查看启动网页的控制台错误信息")
                     self.reply(encode({"ok": True}))
                 else:
+                    if data["directory"] not in self.server.directories:
+                        raise ValueError("请重新读取目录")
+                    save_cache(cache_path("settings", data["directory"]), config)
                     streaming = True
-                    # ID is the full discovered path; identical run numbers remain distinct.
-                    self.stream(analyze([(i, Path(i)) for i in ids], half, level, mask))
+                    self.stream(analyze(ids, config, bounds, level, mask))
             else:
                 self.send_error(404)
         except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
@@ -200,6 +229,7 @@ def main():
                     if (p / "dataset").is_dir()), None)
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.allowed = set()
+        server.directories = set()
         server.recorder = recording.Recorder()
         server.map_paths = set()
         server.initial = args.directory.resolve() if args.directory else default

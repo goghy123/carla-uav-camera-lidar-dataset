@@ -96,22 +96,38 @@ def poly_volume(faces):
     return volume / 6
 
 
-def coverage_percent(corners, half):
+def crop_bounds(x, y, z_min, z_max):
+    bounds = np.array([[-x, -y, z_min], [x, y, z_max]], dtype=np.float32)
+    if not np.isfinite(bounds).all() or np.any(bounds[0] >= bounds[1]):
+        raise ValueError("X、Y 半范围须大于 0，Z 下限须小于上限，且均为有限数")
+    return bounds
+
+
+def height_range(low, high):
+    if any(v is not None and not math.isfinite(v) for v in (low, high)):
+        raise ValueError("GT 中心高度须为有限数或留空")
+    if low is not None and high is not None and low > high:
+        raise ValueError("GT 中心高度下限不能大于上限")
+    return (-math.inf if low is None else low, math.inf if high is None else high)
+
+
+def coverage_percent(corners, bounds):
     """标注有向框与检测范围的交集体积 / 标注框体积。"""
+    lower, upper = bounds
     low, high = corners.min(axis=0), corners.max(axis=0)
-    if np.all(low >= -half) and np.all(high <= half):
+    if np.all(low >= lower) and np.all(high <= upper):
         return 100.
-    if np.any(low >= half) or np.any(high <= -half):
+    if np.any(low >= upper) or np.any(high <= lower):
         return 0.
     faces = list(corners[FACES])
     full = poly_volume(faces)
     if full <= 0:
         raise ValueError("标注框体积为零")
     for axis in range(3):
-        if high[axis] > half[axis]:
-            faces = clip_faces(faces, axis, half[axis], 1)
-        if low[axis] < -half[axis]:
-            faces = clip_faces(faces, axis, half[axis], -1)
+        if high[axis] > upper[axis]:
+            faces = clip_faces(faces, axis, upper[axis], 1)
+        if low[axis] < lower[axis]:
+            faces = clip_faces(faces, axis, -lower[axis], -1)
     # 发生裁切时避免舍入到 100%；完整包含由上方角点检查确定。
     return min(np.nextafter(100., 0.), 100. * poly_volume(faces) / full)
 
@@ -130,6 +146,7 @@ def run_frames(run):
 def discover_runs(directory):
     runs = []
     for parent, folders, _ in os.walk(directory):
+        folders[:] = [f for f in folders if f != "dataset_analysis" and not f.startswith(".recording-")]
         run = Path(parent)
         if re.fullmatch(r"run_\d+", run.name):
             folders.clear()

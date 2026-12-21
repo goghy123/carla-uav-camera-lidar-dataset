@@ -1,10 +1,10 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const fmt = n => n.toLocaleString("zh-CN");
-const halfDefaults = [43.565, 43.565, 2.123];
-const runNames = new Map();
-const shown = [];
-let busy = false;
+const runs = new Map();
+const groups = new Map();
+const palette = ["#277656","#336f9d","#b25d22","#825399","#88731a","#227d81","#a34259","#4c5689","#686342"];
+let busy = false, activeConfig, directory, summaryVersion = 0;
 
 function element(tag, text, parent) {
   const node = document.createElement(tag);
@@ -15,38 +15,53 @@ function element(tag, text, parent) {
 function num(parent, name, value, min, max) {
   const label = element("label", name, parent);
   const input = element("input", null, label);
-  Object.assign(input, {type:"number", step:"any", value, min, required:true});
+  Object.assign(input, {type:"number", step:"any", value, required:true});
+  if(min!==undefined) input.min=min;
   if (max !== undefined) input.max = max;
   return input;
 }
 function xyzInputs(parent, values) {
-  return ["X","Y","Z"].map((axis,i) => num(parent, axis+" 半范围（m）",values[i],0));
+  return ["X 半范围","Y 半范围","Z 下限","Z 上限"].map((name,i) =>
+    num(parent, name+"（m）",values[i],i<2 ? 0 : undefined));
 }
-const limits = xyzInputs($("limits"),halfDefaults);
+const limits = xyzInputs($("limits"),[43.565,43.565,-2.123,2.123]);
+const masks = [$("maskMin"),$("maskMax")];
+function xyzValues(inputs) {
+  const values = inputs.map(input => input.valueAsNumber);
+  const [x,y,low,high] = values.map(Math.fround);
+  if (![x,y,low,high].every(Number.isFinite) || x<=0 || y<=0 || low>=high)
+    throw Error("X、Y 半范围须大于 0，Z 下限须小于上限");
+  return values;
+}
+function configValues() {
+  const mask = masks.map(input=>input.value==="" ? null : input.valueAsNumber);
+  if (mask.every(v=>v!==null) && mask[0]>mask[1]) throw Error("GT 中心高度下限不能大于上限");
+  return {xyz:xyzValues(limits),percent:$("percent").valueAsNumber,mask};
+}
+function changed() {
+  if (!activeConfig) return false;
+  try { return JSON.stringify(configValues())!==JSON.stringify(activeConfig); }
+  catch { return true; }
+}
 function updatePreview() {
-  const half = limits.map(input => input.valueAsNumber);
-  const valid = half.every(v => Number.isFinite(v) && v > 0);
+  const [x,y,low,high] = limits.map(input => input.valueAsNumber);
+  const valid = x>0 && y>0 && low<high;
   $("boxPreview").style.visibility = valid ? "visible" : "hidden";
-  $("fullSize").textContent = valid ? half.map(v => (2*v).toLocaleString("zh-CN",{maximumSignificantDigits:12})).join(" × ") : "—";
+  $("fullSize").textContent = valid ? [2*x,2*y,high-low].map(v=>v.toLocaleString("zh-CN",{maximumSignificantDigits:10})).join(" × ") : "—";
   if (!valid) return;
-  const [x,y,z] = half.map(v=>v/Math.max(...half));
-  const scale = Math.min(80/(.8*x+.65*y),43/(.3*x+.42*y+z));
+  const min=Math.min(low,0), max=Math.max(high,0), mid=(min+max)/2;
+  const scale = Math.min(80/(.8*x+.65*y),43/(.3*x+.42*y+(max-min)/2));
+  $("boxOrigin").setAttribute("cy",50+scale*mid);
   const points = [];
-  for (const dx of [-x,x]) for (const dy of [-y,y]) for (const dz of [-z,z])
-    points.push([90+scale*(.8*dx-.65*dy),50+scale*(.3*dx+.42*dy-dz)]);
+  for (const dx of [-x,x]) for (const dy of [-y,y]) for (const dz of [low,high])
+    points.push([90+scale*(.8*dx-.65*dy),50+scale*(.3*dx+.42*dy-dz+mid)]);
   const edges = [];
   for (let i=0;i<8;i++) for (const bit of [1,2,4]) {
     if (!(i & bit)) edges.push("M"+points[i].join(",")+"L"+points[i|bit].join(","));
   }
   $("boxEdges").setAttribute("d",edges.join(" "));
 }
-$("limits").addEventListener("input",updatePreview);
 updatePreview();
-function xyzValues(inputs) {
-  const values = inputs.map(input => input.valueAsNumber);
-  if (!values.every(v => Number.isFinite(v) && v > 0)) throw Error("X、Y、Z 半范围必须大于 0");
-  return values;
-}
 async function post(path, data) {
   const res = await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
   if (!res.ok) throw Error((await res.json()).error || res.statusText);
@@ -63,68 +78,143 @@ async function* events(path,data) {
     if (done) break;
   }
 }
-const checks = () => [...$("runs").querySelectorAll("input:checked")];
-function selection() {
-  const count = checks().length;
-  $("selected").textContent = "已选 "+count+" / "+runNames.size;
-  $("all").checked = !!count && count===runNames.size;
-  $("all").indeterminate = count>0 && count<runNames.size;
-  $("start").disabled = busy || !count;
+function setChecks(box, items) {
+  const count=items.filter(run=>run.check.checked).length;
+  box.checked=!!count && count===items.length;
+  box.indeterminate=count>0 && count<items.length;
+}
+function selectedRuns() {
+  return [...runs.values()].filter(run=>run.check.checked);
 }
 function lock(on) {
-  busy = on;
-  $("source").disabled = $("settings").disabled = on;
-  selection();
+  busy=on;
+  $("source").disabled=$("settings").disabled=on;
+  $("start").disabled=on || !selectedRuns().length;
 }
-function resetResults() {
-  $("results").hidden = $("global").hidden = $("progressPanel").hidden = true;
-  $("toGlobal").hidden = true;
-  $("reports").replaceChildren();
-  shown.length = 0;
+function selection() {
+  const selected=selectedRuns();
+  const dirty=changed();
+  setChecks($("all"),[...runs.values()]);
+  $("all").disabled=!runs.size;
+  for (const group of groups.values()) {
+    setChecks(group.check, group.items);
+    const pending=group.items.filter(r=>!r.result);
+    group.state.textContent=pending.length ? pending.length+" 待分析" : group.items.length+" 航次";
+    group.state.classList.toggle("warning",!!pending.length);
+    for(const run of group.items) {
+      run.note.textContent=run.state;
+      run.note.classList.toggle("warning",!run.result);
+    }
+  }
+  const pending=selected.filter(r=>!r.result);
+  $("selected").textContent="已选 "+selected.length+" / "+runs.size+" 个航次";
+  $("start").disabled=busy || !selected.length;
+  $("start").textContent=dirty ? "应用参数并分析" : pending.length ? "分析待处理航次（"+pending.length+"）" : "检查更新";
+  const note=$("pending");
+  note.replaceChildren();
+  if (!selected.length) {
+    if (runs.size) note.textContent="请勾选要展示的地图或航次。";
+  } else if (pending.length) {
+    element("strong",pending.length+" 个航次待分析",note);
+    for (const run of pending) element("div",run.name+" · "+(run.error||run.state),note);
+  }
+  if (dirty) element("div","参数已修改，当前结果仍使用上次分析参数。",note);
 }
-async function scan(choose=false) {
+function addGroup(name) {
+  const details=element("details",null,$("runs"));
+  const head=element("summary",null,details);
+  const label=element("label",null,head);
+  const check=element("input",null,label); check.type="checkbox";
+  const color=palette[groups.size%palette.length];
+  element("i",null,label).style.background=color;
+  element("span",name,label);
+  const state=element("small",null,head);
+  const only=element("button","仅看",head);
+  only.setAttribute("aria-label","仅看 "+name);
+  const group={items:[],check,state,color,details};
+  groups.set(name,group);
+  check.onchange=()=>{
+    for(const r of group.items) r.check.checked=check.checked;
+    render();
+  };
+  only.onclick=()=>{
+    for(const r of runs.values()) r.check.checked=r.map===name;
+    render();
+  };
+  return group;
+}
+function populate(data, preserve, keepInputs) {
+  const previous=new Map([...runs].map(([id,r])=>[id,r.check.checked]));
+  const allSelected=selectedRuns().length===runs.size;
+  const open=new Set([...groups].filter(([,g])=>g.details.open).map(([name])=>name));
+  directory=data.directory;
+  $("directory").value=$("directory").title=directory;
+  $("directory").scrollLeft=$("directory").scrollWidth;
+  activeConfig=data.config;
+  if (!keepInputs) {
+    limits.forEach((input,i)=>input.value=activeConfig.xyz[i]);
+    masks.forEach((input,i)=>input.value=activeConfig.mask[i]??"");
+    $("percent").value=activeConfig.percent;
+  }
+  updatePreview();
+  groups.clear(); runs.clear(); $("runs").replaceChildren();
+  for(const run of data.runs) {
+    runs.set(run.id,run);
+    const group=groups.get(run.map) || addGroup(run.map);
+    group.items.push(run);
+    if (preserve && open.has(run.map)) group.details.open=true;
+    const label=element("label",null,group.details);
+    run.check=element("input",null,label);
+    run.check.type="checkbox";
+    run.check.checked=!preserve || (previous.get(run.id)??allSelected);
+    run.check.onchange=()=>render();
+    element("span",run.name.startsWith(run.map+"_")?run.name.slice(run.map.length+1):run.name,label);
+    run.note=element("small",run.state,label);
+  }
+  $("status").textContent=runs.size ? "" : "此目录中未发现含录制数据的 run_编号 航次。";
+  $("progressPanel").hidden=true;
+}
+async function scan(choose=false, apply=false) {
+  if (busy) return;
   lock(true);
-  $("status").textContent = choose ? "请选择本地文件夹…" : "正在识别航次…";
+  $("status").textContent=choose ? "请选择本地文件夹…" : "正在检查航次和缓存…";
   try {
-    let dir = $("directory").value.trim();
-    if (choose) {
-      dir = await (await post("/choose",{directory:dir})).json();
-      if (!dir) { $("status").textContent=""; return; }
+    let dir=$("directory").value.trim();
+    if(choose) {
+      dir=await (await post("/choose",{directory:dir})).json();
+      if(!dir) { $("status").textContent=""; return; }
     }
-    if (!dir) throw Error("请选择或输入数据目录");
-    const data = await (await post("/scan",{directory:dir})).json();
-    $("directory").value = data.directory;
-    $("directory").title = data.directory;
-    $("directory").scrollLeft = $("directory").scrollWidth;
-    runNames.clear();
-    $("runs").replaceChildren();
-    resetResults();
-    for (const run of data.runs) {
-      runNames.set(run.id,run.name);
-      const label = element("label",null,$("runs"));
-      const check = element("input",null,label);
-      Object.assign(check,{type:"checkbox",value:run.id,checked:true});
-      const parts = run.name.split("/");
-      const number = parts.pop();
-      element("span", parts.join("/") || number, label);
-      if (parts.length) element("small", number, label);
-    }
-    $("status").textContent = data.runs.length ? "" : "此目录中未发现含录制数据的 run_编号 航次。";
-  } catch(e) { $("status").textContent=e.message; }
-  finally { lock(false); }
+    if(!dir) throw Error("请选择或输入数据目录");
+    const same=dir===directory && !!activeConfig;
+    const config=apply ? configValues() : same ? activeConfig : undefined;
+    const data=await (await post("/scan",{directory:dir,config})).json();
+    if(!data.config) throw Error("请用新版 dashboard/app.py 启动网页后再读取目录");
+    populate(data,same,same && !apply);
+    if(apply && selectedRuns().length) await analyze();
+    else render();
+  } catch(e) {
+    $("status").textContent=e.message;
+    $("progressPanel").hidden=true;
+    render();
+  } finally { lock(false); }
 }
-$("directory").oninput = () => {
-  $("directory").title = $("directory").value;
-  runNames.clear(); $("runs").replaceChildren(); resetResults(); selection();
+$("directory").oninput=()=>{
+  $("directory").title=$("directory").value;
+  runs.clear(); groups.clear(); $("runs").replaceChildren();
+  $("progressPanel").hidden=true; $("status").textContent="";
+  activeConfig=null; render();
 };
-$("directory").onkeydown = e => { if(e.key==="Enter") scan(); };
-$("runs").onchange = selection;
-$("all").onchange = () => {
-  for(const input of $("runs").querySelectorAll("input")) input.checked=$("all").checked;
-  selection();
+$("directory").onkeydown=e=>{ if(e.key==="Enter") scan(); };
+$("all").onchange=()=>{
+  for(const run of runs.values()) run.check.checked=$("all").checked;
+  render();
 };
-$("scan").onclick = () => scan();
-$("browse").onclick = () => scan(true);
+$("settings").oninput=()=>{updatePreview(); selection();};
+$("scan").onclick=()=>scan();
+$("browse").onclick=()=>scan(true);
+$("analysisMode").addEventListener("click",()=>{
+  if (!$("recordView").hidden && activeConfig) scan();
+});
 
 function table(parent, headers, rows) {
   const wrap = element("div",null,parent); wrap.className="scroll";
@@ -137,9 +227,9 @@ function table(parent, headers, rows) {
     row.forEach(value => element("td",String(value),line));
   }
 }
-function chart(parent, bins) {
+function chart(parent, bins, layers=[{name:"参与",color:"#277656",bins:bins[0]}]) {
   const counts = bins.flatMap(b=>Object.keys(b).map(Number));
-  if (!counts.length) { element("p","本航次没有 GT 标注。",parent); return; }
+  if (!counts.length) { element("p","没有 GT 标注。",parent); return; }
   const extent = Math.max(2,...counts.map(Math.abs));
   const centers = [];
   for(let z=-extent;z<=extent;z+=2) centers.push(z);
@@ -147,9 +237,10 @@ function chart(parent, bins) {
   const max = Math.max(...rows.map(r=>r[1]+r[2]),1);
   const legend = element("div",null,parent); legend.className="chartLegend";
   element("strong","GT 中心高度分布",legend);
-  for(const [cls,name] of [["","参与"],[" red","屏蔽"]]) {
+  for(const {name,color} of [...layers,{name:"屏蔽",color:"#edb5b5"}]) {
     const span=element("span",null,legend);
-    element("b",null,span).className="swatch"+cls; span.append(name);
+    const swatch=element("b",null,span); swatch.className="swatch";
+    swatch.style.background=color; span.append(name);
   }
   const ns="http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns,"svg"); parent.append(svg);
@@ -168,26 +259,38 @@ function chart(parent, bins) {
     shape("text",{x:48,y:y+4,"text-anchor":"end"},fmt(Math.round(max*fraction)));
   }
   rows.forEach(([z,used,masked],i)=>{
-    const x=55+i*width, h=114*used/max, m=114*masked/max;
-    for(const [y,height,fill] of [[bottom-h,h,"#277656"],[bottom-h-m,m,"#edb5b5"]]) {
-      if(!height) continue;
-      const bar=shape("rect",{x:x+width*.08,y,width:width*.84,height,fill});
+    const x=55+i*width;
+    let y=bottom;
+    for(const layer of [...layers,{name:"屏蔽",color:"#edb5b5",bins:bins[1]}]) {
+      const count=layer.bins[z]||0;
+      if(!count) continue;
+      const height=114*count/max;
+      y-=height;
+      const bar=shape("rect",{x:x+width*.08,y,width:width*.84,height,fill:layer.color});
       const title=document.createElementNS(ns,"title");
-      title.textContent=`[${z-1}, ${z+1}) m · 参与 ${used} · 屏蔽 ${masked}`; bar.append(title);
+      const part=layer.name==="参与" || layer.name==="屏蔽" ? "" : ` · ${layer.name} ${fmt(count)}`;
+      title.textContent=`[${z-1}, ${z+1}) m${part} · 参与 ${fmt(used)} · 屏蔽 ${fmt(masked)}`; bar.append(title);
     }
-    if(z===0 || i===0 || i===rows.length-1 || (rows.length<16 && i%2===0))
+    if(z===0 || i===0 || i===rows.length-1 || (rows.length<16 && (i-(rows.length-1)/2)%2===0))
       shape("text",{x:x+width/2,y:164,"text-anchor":"middle",class:z===0?"zero":""},z===0?"0 m":z);
   });
   const detail=element("details",null,parent);
   element("summary","查看各 2 m 区间的框次",detail);
-  table(detail,["中心高度区间（m）","参与","屏蔽"],rows.map(([z,a,b])=>[`[${z-1}, ${z+1})`,fmt(a),fmt(b)]));
+  table(detail,["中心高度（m）",...layers.map(l=>l.name),"屏蔽"],rows.map(([z,,b])=>
+    [`[${z-1}, ${z+1})`,...layers.map(l=>fmt(l.bins[z]||0)),fmt(b)]));
 }
-const sizes = value => value ? value.map(v=>v.toFixed(3)) : ["—","—","—"];
-function recommendations(parent, rec, outside, percent) {
-  const rows = [["中心点","center"],[`覆盖率 ≥ ${percent}%`,"coverage"]].map(([label,key],i)=>
-    [label,...(outside?[fmt(outside[i])]:[]),...sizes(rec[key])]);
-  if (outside) element("h4","筛选结果与推荐半范围（m）",parent);
-  table(parent,["规则",...(outside?["排除框次"]:[]),"X ±","Y ±","Z ±"],rows);
+const sizes = value => value ? value.map(v=>v.toFixed(3)) : ["—","—","—","—"];
+function recommendations(parent, rec, outside, percent, global=false) {
+  const rows = [["中心点","center"],[`≥ ${percent}%`,"coverage"]].map(([label,key],i)=>
+    [label,fmt(outside[i]),...sizes(rec[key])]);
+  element("h4",(global?"汇总":"航次")+"筛选与推荐范围（m）",parent);
+  const headers=["规则","排除框次","X ±","Y ±","Z 下限","Z 上限"];
+  table(parent,headers,rows);
+  parent.lastElementChild.classList.add("wideTable");
+  table(parent,["规则",rows[0][0],rows[1][0]],headers.slice(1).map((title,i)=>
+    [title,rows[0][i+1],rows[1][i+1]]));
+  parent.lastElementChild.classList.add("compactTable");
+  if(global) element("small",rec.center ? "覆盖率推荐按 1 mm 步长依次优化 X、Y、Z 下限和上限。" : "没有参与统计的标注框，无法计算推荐范围。",parent);
 }
 function playback(parent, row, config) {
   const form=element("form",null,parent); form.className="play";
@@ -230,7 +333,7 @@ function playback(parent, row, config) {
 function runResult(row,config) {
   const article=element("article",null,$("reports")); article.className="report";
   const head=element("div",null,article); head.className="reportHead";
-  element("h3",runNames.get(row.name),head);
+  element("h3",runs.get(row.name).name,head);
   element("span",`${fmt(row.frames)} 帧 · 参与 ${fmt(row.used)} 框次 · 屏蔽 ${fmt(row.masked)} 框次`,head);
   const two=element("div",null,article); two.className="two";
   chart(element("div",null,two),row.bins);
@@ -240,36 +343,82 @@ function runResult(row,config) {
 function progress(percent,label) {
   $("progress").value=percent; $("pct").textContent=percent.toFixed(1)+"%"; $("stage").textContent=label;
 }
-function display(event,config) {
-  if(event.type==="error") throw Error(event.error);
-  if(event.type==="progress") {
-    let label=event.label;
-    for(const [id,name] of runNames) if(label.includes(id)) label=label.replace(id,name);
-    progress(event.percent,label);
-  } else if(event.type==="run") {
-    shown.push(event); runResult(event,config);
-  } else if(event.type==="done") {
-    const panel=$("global"); panel.hidden=false; panel.replaceChildren();
-    $("toGlobal").hidden=false;
-    element("h2","全局推荐半范围（m）",panel);
-    element("p",event.used ? `合并 ${shown.length} 个航次的 ${fmt(event.used)} 个参与框次。覆盖率方案以 1 mm 为步长，依次最小化 X、Y、Z。` : "本次没有参与统计的标注框，无法计算推荐范围。",panel);
-    recommendations(panel,event.recommendation,null,config.percent);
-    progress(100,"分析完成");
+function aggregate(selected) {
+  const totals={frames:0,used:0,masked:0,outside:[0,0],bins:[{},{}]};
+  const layers=new Map();
+  for(const {map,result} of selected) {
+    if(!layers.has(map)) layers.set(map,{name:map,color:groups.get(map).color,bins:{}});
+    const layer=layers.get(map);
+    for(const key of ["frames","used","masked"]) totals[key]+=result[key];
+    result.bins.forEach((bins,i)=>{
+      totals.outside[i]+=result.outside[i];
+      for(const [z,n] of Object.entries(bins)) {
+        totals.bins[i][z]=(totals.bins[i][z]||0)+n;
+        if(!i) layer.bins[z]=(layer.bins[z]||0)+n;
+      }
+    });
   }
+  return {totals,layers:[...layers.values()]};
 }
-$("analysisForm").onsubmit=async e=>{
-  e.preventDefault();
-  try {
-    const config={xyz:xyzValues(limits),percent:$("percent").valueAsNumber,mask:$("mask").valueAsNumber,
-      runs:checks().map(n=>n.value)};
-    lock(true); resetResults(); $("status").textContent="";
-    $("results").hidden=$("progressPanel").hidden=false; progress(0,"正在准备");
-    $("snapshot").textContent=`本次半范围 X / Y / Z ± ${config.xyz.join(" / ")} m · 覆盖率 ≥ ${config.percent}% · ${config.mask?"屏蔽 |Z| > "+config.mask+" m":"全量高度"} · 计数按框次`;
-    for await (const event of events("/analyze",config)) display(event,config);
-    if($("global").hidden) throw Error("分析连接中断，请重新分析");
-  } catch(err) { $("status").textContent=err.message; $("stage").textContent="分析未完成"; }
-  finally { lock(false); }
-};
+function render(merging=true) {
+  selection();
+  const version=++summaryVersion;
+  const selected=selectedRuns().filter(r=>r.result);
+  const panel=$("global");
+  panel.hidden=$("results").hidden=!selected.length;
+  panel.replaceChildren(); $("reports").replaceChildren();
+  $("snapshot").textContent="以雷达的地面垂足为原点";
+  if(!selected.length) return;
+  const {totals,layers}=aggregate(selected);
+  const {xyz:[x,y,low,high],percent,mask:[min,max]}=activeConfig;
+  const filter=min===null && max===null ? "GT 高度不限" : `GT 高度 ${min??"−∞"} 至 ${max??"+∞"} m`;
+  $("snapshot").textContent=`X ±${x} · Y ±${y} · Z ${low} 至 ${high} m · 覆盖率 ≥ ${percent}% · ${filter}`;
+  const head=element("div",null,panel); head.className="reportHead";
+  element("h2",(layers.length===1 ? layers[0].name : layers.length+" 张地图")+" · "+selected.length+" 个航次",head);
+  element("span",`${fmt(totals.frames)} 帧 · 参与 ${fmt(totals.used)} 框次 · 屏蔽 ${fmt(totals.masked)} 框次`,head);
+  const two=element("div",null,panel); two.className="two";
+  chart(element("div",null,two),totals.bins,layers);
+  const summary=element("div",null,two);
+  const show=rec=>{
+    if(version!==summaryVersion) return;
+    summary.replaceChildren();
+    recommendations(summary,rec,totals.outside,percent,true);
+  };
+  if(selected.length===1) show(selected[0].result.recommendation);
+  else if (!merging) summary.textContent="分析完成后更新合并推荐。";
+  else {
+    summary.textContent="正在合并推荐范围…";
+    post("/summary",{...activeConfig,runs:selected.map(r=>r.id),stamps:selected.map(r=>r.result.stamp)})
+      .then(res=>res.json()).then(show).catch(e=>{summary.textContent=e.message;});
+  }
+  for(const run of selected) runResult(run.result,activeConfig);
+}
+async function analyze() {
+  const ids=selectedRuns().map(r=>r.id);
+  render();
+  $("progressPanel").hidden=false; progress(0,"正在准备");
+  for await(const event of events("/analyze",{...activeConfig,directory,runs:ids})) {
+    if(event.type==="error") throw Error(event.error);
+    if(event.type==="progress") {
+      let label=event.label;
+      for(const [id,run] of runs) if(label.includes(id)) label=label.replace(id,run.name);
+      progress(event.percent,label);
+    } else if(event.type==="run" || event.type==="failed") {
+      const run=runs.get(event.name);
+      const updated=run.result?.stamp!==event.stamp || event.type==="failed";
+      run.result=event.type==="run" ? event : null;
+      run.error=event.error;
+      run.state=run.result ? "已缓存" : "分析失败";
+      if(updated) render(false);
+    } else if(event.type==="done") {
+      $("progressPanel").hidden=true;
+      render();
+      return;
+    }
+  }
+  throw Error("分析连接中断，请重新分析");
+}
+$("analysisForm").onsubmit=e=>{e.preventDefault(); scan(false,true);};
 (async()=>{
   try {
     $("directory").value=await (await fetch("/default")).json();

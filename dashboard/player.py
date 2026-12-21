@@ -9,7 +9,7 @@ import numpy as np
 from vispy import use
 use(app="PyQt6", gl="gl2")
 from geometry import (XY_HALF, Z_HALF, run_frames, load_json, crop_transform,
-                      frame_annotations, coverage_percent, box_center)
+                      frame_annotations, coverage_percent, box_center, crop_bounds, height_range)
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import QApplication, QMainWindow
@@ -33,27 +33,27 @@ def lidar_cuboid_segments(corners):
     return np.asarray(corners, dtype=np.float32)[np.asarray(BBOX_EDGES).ravel()]
 
 
-def box_overlays(objects, rotation, offset, half, percent=None, mask=0):
+def box_overlays(objects, rotation, offset, bounds, percent=None, mask=(-np.inf, np.inf)):
     groups = [[], []]  # 框外、框内
     for obj in objects:
         box = obj["bbox3d"]["lidar"]
         center = box_center(box, rotation, offset)
-        if mask and abs(float(center[2])) > mask:
+        if not mask[0] <= float(center[2]) <= mask[1]:
             continue
         # UAVObjectRangeFilter3D 对 gravity_center 使用严格的 XYZ 开区间。
-        inside = np.all((center > -half) & (center < half))
+        inside = np.all((center > bounds[0]) & (center < bounds[1]))
         corners = np.asarray(box["corners_xyz_m"]) @ rotation.T + offset
         if percent is not None:
-            inside = coverage_percent(corners, half) >= percent
+            inside = coverage_percent(corners, bounds) >= percent
         groups[int(inside)].append(lidar_cuboid_segments(corners))
     return groups
 
 
 class Player(QMainWindow):
-    def __init__(self, run, frames, half, fixed, fps, percent=None, mask=0):
+    def __init__(self, run, frames, bounds, fixed, fps, percent=None, mask=(-np.inf, np.inf)):
         super().__init__()
         self.run, self.frames = run, frames
-        self.half, self.fixed = half, fixed
+        self.bounds, self.fixed = bounds, fixed
         self.percent = percent
         self.mask = mask
         self.index = 0
@@ -69,7 +69,8 @@ class Player(QMainWindow):
             line.order = 2
             line.set_gl_state(depth_test=False)
             self.boxes.append(line)
-        corners = np.array(list(product((-1, 1), repeat=3))) * half
+        lower, upper = bounds
+        corners = np.array(list(product(*bounds.T)))
         self.boxes[2].set_data(pos=lidar_cuboid_segments(corners))
         self.vertical = scene.visuals.Line(color="#eab961", parent=view.scene)
         self.origins = scene.visuals.Markers(parent=view.scene)
@@ -77,7 +78,7 @@ class Player(QMainWindow):
         self.origins.set_gl_state(depth_test=False)
         mode = "固定偏移" if fixed else "地面垂足"
         rule = "中心点" if percent is None else f"标注框覆盖率 ≥ {percent:g}%"
-        self.setWindowTitle(f"{run.parent.name}/{run.name}  |  {mode}  |  {rule}  |  X ±{half[0]:g}  Y ±{half[1]:g} m   Z ±{half[2]:g} m")
+        self.setWindowTitle(f"{run.parent.name}/{run.name}  |  {mode}  |  {rule}  |  X ±{upper[0]:g}  Y ±{upper[1]:g} m   Z [{lower[2]:g}, {upper[2]:g}] m")
         self.resize(1100, 740)
         self.timer = QTimer(self)
         self.timer.setInterval(max(1, round(1000 / fps)))
@@ -87,9 +88,9 @@ class Player(QMainWindow):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(action)
         self.draw_frame()
-        radius = max(65., *half[:2])
-        z = max(65., float(half[2]))
-        self.camera.set_range(x=(-radius, radius), y=(-radius, radius), z=(-half[2], z))
+        radius = max(65., *upper[:2])
+        z = max(65., float(upper[2]))
+        self.camera.set_range(x=(-radius, radius), y=(-radius, radius), z=(min(0., lower[2]), z))
         self.timer.start()
 
     def draw_frame(self):
@@ -103,7 +104,7 @@ class Player(QMainWindow):
         endpoints = np.float32([offset, offset - [0, 0, height]])
         self.vertical.set_data(pos=endpoints)
         self.origins.set_data(endpoints, face_color="#ffd074", size=7, edge_width=0)
-        groups = box_overlays(objects, rotation, offset, self.half, self.percent, self.mask)
+        groups = box_overlays(objects, rotation, offset, self.bounds, self.percent, self.mask)
         for visual, boxes in zip(self.boxes, groups):
             visual.visible = bool(boxes)
             if boxes:
@@ -142,14 +143,24 @@ def main():
     parser.add_argument("--x", type=float)
     parser.add_argument("--y", type=float)
     parser.add_argument("--z", type=float, default=Z_HALF)
+    parser.add_argument("--z-min", type=float)
+    parser.add_argument("--z-max", type=float)
+    parser.add_argument("--mask-min", type=float)
+    parser.add_argument("--mask-max", type=float)
     parser.add_argument("--IOU", type=float)
     parser.add_argument("--mask", type=float, default=0.)
     parser.add_argument("--center", choices=["ground", "fixed"], default="ground")
     args = parser.parse_args()
-    half = np.float32([args.xy if args.x is None else args.x,
-                       args.xy if args.y is None else args.y, args.z])
-    if not np.isfinite(half).all() or min(half) <= 0:
-        parser.error("XYZ must be finite positive half-ranges")
+    try:
+        bounds = crop_bounds(args.xy if args.x is None else args.x,
+                             args.xy if args.y is None else args.y,
+                             -args.z if args.z_min is None else args.z_min,
+                             args.z if args.z_max is None else args.z_max)
+        mask = height_range(args.mask_min, args.mask_max)
+        if args.mask and args.mask_min is None and args.mask_max is None:
+            mask = height_range(-args.mask, args.mask)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.IOU is not None and not 0 <= args.IOU <= 100:
         parser.error("--IOU must be in [0, 100]")
     if not np.isfinite(args.mask) or args.mask < 0:
@@ -162,8 +173,8 @@ def main():
                 break
     frames = run_frames(run)
     app = QApplication.instance() or QApplication(sys.argv)
-    window = Player(run, frames, half, args.center == "fixed",
-                    load_json(run / "calibration.json")["dataset_fps_hz"], args.IOU, args.mask)
+    window = Player(run, frames, bounds, args.center == "fixed",
+                    load_json(run / "calibration.json")["dataset_fps_hz"], args.IOU, mask)
     window.show()
     if args.notify_ready:
         print("READY", flush=True)
