@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 import maps
 import imagery
 from geometry import crop_bounds, discover_runs, height_range
-from statistics_crop import analyze, cache_path, combined, inspect_run, read_cache, save_cache
+from statistics_crop import analyze, cache_path, combined, height_ranges, inspect_run, read_cache, save_cache
 
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent / "scripts"))
@@ -150,16 +150,19 @@ class Handler(BaseHTTPRequestHandler):
                     config = DEFAULTS
                 self.reply(encode(dict(directory=str(root), config=config,
                                        runs=[scan_run(r, root, config) for r in runs])))
-            elif self.path in ("/analyze", "/play", "/summary"):
+            elif self.path in ("/analyze", "/play", "/summary", "/height-ranges"):
                 config, bounds, level, mask = parameters(data)
                 ids = list(dict.fromkeys(data["runs"]))
                 if not ids or not all(i in self.server.allowed for i in ids):
                     raise ValueError("请先选择目录并勾选航次")
-                if self.path == "/summary":
+                if self.path in ("/summary", "/height-ranges"):
                     stamps = data["stamps"]
                     if len(ids) != len(stamps) or not all(isinstance(v, str) for v in stamps):
                         raise ValueError("航次与缓存不匹配")
-                    self.reply(encode(combined(ids, stamps, config, level, mask)))
+                    if self.path == "/height-ranges":
+                        self.reply(encode(height_ranges(ids, stamps, level)))
+                    else:
+                        self.reply(encode(combined(ids, stamps, config, level, mask)))
                     return
                 if self.path == "/play":
                     if len(ids) != 1 or data["rule"] not in ("center", "coverage"):

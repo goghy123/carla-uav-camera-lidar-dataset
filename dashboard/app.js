@@ -227,9 +227,8 @@ function table(parent, headers, rows) {
     row.forEach(value => element("td",String(value),line));
   }
 }
-function chart(parent, bins, layers=[{name:"参与",color:"#277656",bins:bins[0]}]) {
+function chart(parent, bins, results, layers=[{name:"参与",color:"#277656",bins:bins[0]}]) {
   const counts = bins.flatMap(b=>Object.keys(b).map(Number));
-  if (!counts.length) { element("p","没有 GT 标注。",parent); return; }
   const extent = Math.max(2,...counts.map(Math.abs));
   const centers = [];
   for(let z=-extent;z<=extent;z+=2) centers.push(z);
@@ -243,9 +242,11 @@ function chart(parent, bins, layers=[{name:"参与",color:"#277656",bins:bins[0]
     swatch.style.background=color; span.append(name);
   }
   const ns="http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns,"svg"); parent.append(svg);
+  const plot=element("div",null,parent); plot.className="heightPlot";
+  const svg = document.createElementNS(ns,"svg"); plot.append(svg);
   svg.setAttribute("viewBox","0 0 480 174"); svg.setAttribute("role","img");
-  svg.setAttribute("aria-label","GT 中心高度分布，每柱 2 米，零米居中，精确框次见下方明细");
+  svg.setAttribute("tabindex","0");
+  svg.setAttribute("aria-label","GT 中心高度分布，每柱 2 米。左右方向键查看各区间的框次和 Z 范围");
   function shape(tag,attrs,text) {
     const n=document.createElementNS(ns,tag);
     for(const [key,val] of Object.entries(attrs)) n.setAttribute(key,val);
@@ -258,8 +259,10 @@ function chart(parent, bins, layers=[{name:"参与",color:"#277656",bins:bins[0]
     shape("line",{x1:55,x2:465,y1:y,y2:y,stroke:"#d7e0da"});
     shape("text",{x:48,y:y+4,"text-anchor":"end"},fmt(Math.round(max*fraction)));
   }
-  rows.forEach(([z,used,masked],i)=>{
+  const columns=rows.map(([z],i)=>{
     const x=55+i*width;
+    const slot=shape("rect",{x,y:24,width,height:148,fill:"transparent"});
+    slot.dataset.index=i;
     let y=bottom;
     for(const layer of [...layers,{name:"屏蔽",color:"#edb5b5",bins:bins[1]}]) {
       const count=layer.bins[z]||0;
@@ -267,13 +270,69 @@ function chart(parent, bins, layers=[{name:"参与",color:"#277656",bins:bins[0]
       const height=114*count/max;
       y-=height;
       const bar=shape("rect",{x:x+width*.08,y,width:width*.84,height,fill:layer.color});
-      const title=document.createElementNS(ns,"title");
-      const part=layer.name==="参与" || layer.name==="屏蔽" ? "" : ` · ${layer.name} ${fmt(count)}`;
-      title.textContent=`[${z-1}, ${z+1}) m${part} · 参与 ${fmt(used)} · 屏蔽 ${fmt(masked)}`; bar.append(title);
+      bar.dataset.index=i;
+      if(layer.name!=="参与" && layer.name!=="屏蔽") bar.dataset.part=`${layer.name} ${fmt(count)}`;
     }
     if(z===0 || i===0 || i===rows.length-1 || (rows.length<16 && (i-(rows.length-1)/2)%2===0))
       shape("text",{x:x+width/2,y:164,"text-anchor":"middle",class:z===0?"zero":""},z===0?"0 m":z);
+    return slot;
   });
+  const tip=element("div",null,plot); tip.className="heightTip"; tip.hidden=true;
+  tip.setAttribute("role","status");
+  const config=activeConfig;
+  let current=-1, part="", ranges, loading=false, error="";
+  function hide() {
+    columns[current]?.classList.remove("highlight");
+    current=-1; tip.hidden=true;
+  }
+  function describe() {
+    if(current<0) return;
+    const [z,used,masked]=rows[current];
+    const limits=ranges?.[z];
+    let bounds="Z 下限 — · 上限 —";
+    if(used+masked) {
+      if(!config.percent) bounds="Z 上下限不限";
+      else if(limits) bounds=`Z 下限 ${limits[0].toFixed(3)} m · 上限 ${limits[1].toFixed(3)} m`;
+      else bounds=error || (loading ? "正在计算 Z 范围…" : "Z 范围不可用");
+    }
+    tip.replaceChildren();
+    element("strong",`[${z-1}, ${z+1}) m${part ? " · "+part : ""}`,tip);
+    element("div",`参与 ${fmt(used)} · 屏蔽 ${fmt(masked)} · 覆盖率 ≥ ${config.percent}%`,tip);
+    element("div",bounds,tip);
+    tip.hidden=false;
+    const center=(55+(current+.5)*width)/480*plot.clientWidth;
+    tip.style.left=Math.max(0,Math.min(center-tip.offsetWidth/2,plot.clientWidth-tip.offsetWidth))+"px";
+    const shift=Math.max(0,tip.offsetHeight+4-plot.getBoundingClientRect().top);
+    tip.style.transform=`translateY(${shift}px)`;
+  }
+  function show(i, label="") {
+    hide();
+    current=i; part=label;
+    columns[i].classList.add("highlight");
+    if(!ranges && !loading && config.percent && rows[i][1]+rows[i][2]) {
+      loading=true; error="";
+      post("/height-ranges",{...config,runs:results.map(r=>r.name),stamps:results.map(r=>r.stamp)})
+        .then(res=>res.json()).then(data=>{ranges=data;})
+        .catch(e=>{error=e.message;})
+        .finally(()=>{loading=false; describe();});
+    }
+    describe();
+  }
+  svg.onpointerover=e=>{
+    const {index,part}=e.target.dataset;
+    if(index===undefined) hide(); else show(Number(index),part);
+  };
+  svg.onpointerleave=hide;
+  svg.onfocus=()=>{if(current<0) show(Math.floor(rows.length/2));};
+  svg.onblur=hide;
+  svg.onkeydown=e=>{
+    if(e.key==="Escape") hide();
+    if(e.key==="ArrowLeft" || e.key==="ArrowRight") {
+      e.preventDefault();
+      const index=current<0 ? Math.floor(rows.length/2) : current;
+      show(Math.max(0,Math.min(rows.length-1,index+(e.key==="ArrowLeft"?-1:1))));
+    }
+  };
   const detail=element("details",null,parent);
   element("summary","查看各 2 m 区间的框次",detail);
   table(detail,["中心高度（m）",...layers.map(l=>l.name),"屏蔽"],rows.map(([z,,b])=>
@@ -336,7 +395,7 @@ function runResult(row,config) {
   element("h3",runs.get(row.name).name,head);
   element("span",`${fmt(row.frames)} 帧 · 参与 ${fmt(row.used)} 框次 · 屏蔽 ${fmt(row.masked)} 框次`,head);
   const two=element("div",null,article); two.className="two";
-  chart(element("div",null,two),row.bins);
+  chart(element("div",null,two),row.bins,[row]);
   recommendations(element("div",null,two),row.recommendation,row.outside,config.percent);
   playback(article,row,config);
 }
@@ -377,7 +436,7 @@ function render(merging=true) {
   element("h2",(layers.length===1 ? layers[0].name : layers.length+" 张地图")+" · "+selected.length+" 个航次",head);
   element("span",`${fmt(totals.frames)} 帧 · 参与 ${fmt(totals.used)} 框次 · 屏蔽 ${fmt(totals.masked)} 框次`,head);
   const two=element("div",null,panel); two.className="two";
-  chart(element("div",null,two),totals.bins,layers);
+  chart(element("div",null,two),totals.bins,selected.map(r=>r.result),layers);
   const summary=element("div",null,two);
   const show=rec=>{
     if(version!==summaryVersion) return;

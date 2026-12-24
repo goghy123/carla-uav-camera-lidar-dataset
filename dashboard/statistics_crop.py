@@ -87,10 +87,10 @@ def inspect_run(path, config):
     return dict(state="数据已变更" if previous.get("stamp") != stamp else "待重新分析")
 
 
-def enclosing_mm(bound):
-    """最小正毫米档位，使播放器实际采用的 float32 边界包住该坐标。"""
+def enclosing_mm(bound, minimum=1):
+    """使播放器实际采用的 float32 边界包住该坐标的最小毫米档位。"""
     lower = math.floor(float(bound) * 1000)
-    return max(1, lower + int(float(np.float32(lower / 1000)) < float(bound)))
+    return max(minimum, lower + int(float(np.float32(lower / 1000)) < float(bound)))
 
 
 def recommended(boxes, centers, level):
@@ -100,6 +100,10 @@ def recommended(boxes, centers, level):
     maxima = [*np.abs(centers[:, :2]).max(axis=0), -centers[:, 2].min(), centers[:, 2].max()]
     center = [enclosing_mm(v) / 1000 for v in np.nextafter(maxima, np.float32(np.inf))]
     center[2] *= -1
+    return {"center": center, "coverage": coverage_sizes(boxes, level)}
+
+
+def coverage_sizes(boxes, level, *, include_origin=True):
     low, high = boxes.min(axis=1), boxes.max(axis=1)
     bounds = np.full((2, 3), np.inf, dtype=np.float32)
     bounds[0] *= -1
@@ -114,15 +118,29 @@ def recommended(boxes, centers, level):
             else:
                 bounds[1, 2] = mm / 1000
 
+        # 单柱的所有物体可能都在地面同一侧，Z 区间无需包含零点。
         best = 1
+        if not include_origin and axis == 2:
+            best = math.floor(-high[:, 2].max() * 1000) - 1
+            # XY 完整时，沿框的局部 Z 轴切去的比例至多为两端超出量之和
+            # 除以竖边的 Z 投影。仅跳过保守下界已达标的框，临界框仍精确裁切。
+            dz = (boxes[:, 1::2, 2] - boxes[:, ::2, 2]).min(axis=1)
+            inside_xy = ((low[:, :2] >= bounds[0, :2]) & (high[:, :2] <= bounds[1, :2])).all(axis=1)
+            allowance = np.where(inside_xy, dz * (1 - level / 100) - 1e-4, -1.)
+        if not include_origin and axis == 3:
+            best = round(sizes[2] * 1000) + 1
         for i in np.argsort(extents)[::-1]:
-            upper = enclosing_mm(extents[i])
+            upper = enclosing_mm(extents[i], best)
             if upper <= best:
                 break
             if level == 100:
                 best = upper
                 break
             set_limit(best)
+            if not include_origin and axis >= 2:
+                excess = max(0., bounds[0, 2] - low[i, 2]) + max(0., high[i, 2] - bounds[1, 2])
+                if excess <= allowance[i]:
+                    continue
             if coverage_percent(boxes[i], bounds) >= level:
                 continue
             lower = best
@@ -136,7 +154,7 @@ def recommended(boxes, centers, level):
             best = upper
         set_limit(best)
         sizes.append((-best if axis == 2 else best) / 1000)
-    return {"center": center, "coverage": sizes}
+    return sizes
 
 
 def load_geometry(name, stamp):
@@ -182,10 +200,38 @@ def included(centers, mask):
     return (z >= mask[0]) & (z <= mask[1])
 
 
+def height_bins(centers):
+    return np.floor((centers[:, 2].astype(float) + 1) / 2).astype(int) * 2
+
+
+def height_ranges(ids, stamps, level):
+    """按柱合并所有标注（包括屏蔽框），沿用三维覆盖率推荐的轴顺序。"""
+    if not level:
+        return {}
+    path = cache_path("height_ranges", sorted(zip(ids, stamps)), level)
+    saved = read_cache(path)
+    if saved:
+        return saved
+    groups = {}
+    for name, stamp in zip(ids, stamps):
+        data = load_geometry(name, stamp)
+        if data is None:
+            raise ValueError("航次缓存已变化，请重新读取目录")
+        heights = height_bins(data[0])
+        for z in np.unique(heights):
+            groups.setdefault(int(z), []).append(data[1][heights == z])
+    ranges = {}
+    for z, parts in groups.items():
+        boxes = parts[0] if len(parts) == 1 else np.concatenate(parts)
+        ranges[str(z)] = coverage_sizes(boxes, level, include_origin=False)[2:]
+    save_cache(path, ranges)
+    return ranges
+
+
 def statistics(geometry, bounds, level, mask):
     centers, boxes, frames = geometry
     keep = included(centers, mask)
-    heights = np.floor((centers[:, 2].astype(float) + 1) / 2).astype(int) * 2
+    heights = height_bins(centers)
     bins = [dict(Counter(heights[group].tolist())) for group in (keep, ~keep)]
     centers, boxes = centers[keep], boxes[keep]
     lower, upper = bounds

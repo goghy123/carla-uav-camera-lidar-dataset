@@ -191,6 +191,15 @@ summary { color:var(--teal); font-size:14px; }
 .swatch { display: inline-block; width: 10px; height: 10px; margin-right: 5px; background: var(--green); }
 .global small { display:block; margin-top:10px; }
 .two svg { display: block; width: 100%; height: auto; }
+.heightPlot { position:relative; }
+.heightPlot text { pointer-events:none; }
+.heightPlot .highlight { fill:#1469571c; stroke:var(--teal); stroke-width:1; }
+.heightTip {
+  position:absolute; bottom:100%; z-index:1; pointer-events:none; width:max-content; max-width:100%;
+  background:var(--ink); color:#fff9e9; border-radius:7px; padding:6px 10px;
+  font-size:13px; line-height:1.5; overflow-wrap:anywhere;
+}
+.heightTip strong { color:#fff; }
 svg text { font: 14px "Segoe UI","Microsoft YaHei UI",sans-serif; fill: var(--muted); }
 svg text.zero { font-weight: 700; fill: var(--ink); }
 summary { cursor: pointer; padding-block: 4px; }
