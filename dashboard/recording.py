@@ -1,4 +1,4 @@
-"""Serial source-build recordings for the local dashboard."""
+"""Serial packaged and source-build recordings for the local dashboard."""
 from collections import deque
 from contextlib import contextmanager
 import json
@@ -18,11 +18,56 @@ from recording_options import WEATHERS, run_directory
 ROOT = maps.ROOT
 SCRIPTS = ROOT / "scripts"
 DATASET = ROOT / "dataset"
-PYTHON = (Path(sys.executable) if Path(sys.prefix).name.lower() == "carlaairbuild"
-          else Path.home() / "anaconda3/envs/carlaairbuild/python.exe")
+CLIENTS = {
+    "release": dict(root=str(ROOT.parent / "CarlaAir-v0.1.7-Windows11-x86_64"), env="carlaair"),
+    "source": dict(root=str(ROOT.parent / "CarlaAir"), engine=str(ROOT.parent / "UE426"), env="carlaairbuild"),
+}
+SHIPPING = Path("CarlaUE4/Binaries/Win64/CarlaUE4-Win64-Shipping.exe")
 LAUNCH = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(SCRIPTS / "start_carlaair_source.ps1")]
 OUTPUT = dict(cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
               text=True, encoding="utf-8", errors="replace")
+
+
+def collector_python(kind):
+    env = CLIENTS[kind]["env"]
+    if Path(sys.prefix).name.lower() == env:
+        return Path(sys.executable)
+    return Path.home() / "anaconda3/envs" / env / "python.exe"
+
+
+def client_config(options):
+    kind = options.get("kind") if isinstance(options, dict) else None
+    if not isinstance(kind, str) or kind not in CLIENTS:
+        raise ValueError("请选择预编译版或源码编译版")
+    defaults = CLIENTS[kind]
+    root = maps.local_path(options.get("root", defaults["root"]))
+    if kind == "release":
+        # The top-level executable is a bootstrapper. Manage the real game PID.
+        if root.name.lower() == SHIPPING.name.lower() and len(root.parents) >= 4:
+            root = root.parents[3]
+        elif root.name.lower() == "carlaue4.exe":
+            root = root.parent
+        if root.name.lower() == "windowsnoeditor":
+            root = root.parent
+        required = [root / "WindowsNoEditor" / SHIPPING]
+    else:
+        if root.name.lower() == "carlaue4.uproject":
+            root = root.parent
+        if root.name.lower() == "carlaue4" and root.parent.name.lower() == "unreal":
+            root = root.parent.parent
+        engine = maps.local_path(options.get("engine", defaults["engine"]))
+        if engine.name.lower() == "ue4editor.exe" and len(engine.parents) >= 4:
+            engine = engine.parents[3]
+        project = root / "Unreal/CarlaUE4"
+        required = [project / "CarlaUE4.uproject", project / "Plugins/AirSim/Binaries/Win64/UE4Editor-AirSim.dll",
+                    engine / "Engine/Binaries/Win64/UE4Editor.exe"]
+    for file in [*required, root / "AirSimConfig/settings.json", collector_python(kind)]:
+        if not file.is_file():
+            raise ValueError(f"客户端缺少文件，请检查路径：{file}")
+    client = dict(kind=kind, root=str(root))
+    if kind == "source":
+        client["engine"] = str(engine)
+    return client
 
 
 def occupied(folder):
@@ -55,6 +100,11 @@ class Stopped(Exception):
 @contextmanager
 def simulator(job, stop, update):
     command = [*LAUNCH, "-Map", job["name"], "-Managed", "-StopFile", str(stop)]
+    client = job["client"]
+    if client["kind"] == "release":
+        command.extend(["-ReleaseRoot", client["root"]])
+    else:
+        command.extend(["-SourceRoot", client["root"], "-EngineRoot", client["engine"]])
     if job["level"]:
         command.extend(["-CustomLevel", job["level"]])
     with subprocess.Popen(command, stdin=subprocess.PIPE, **OUTPUT) as process:
@@ -86,10 +136,13 @@ def record(job, root, update, staging, frames=-1):
     output = scene(root, name, weather, number)
     capture, stop = staging / "capture", staging / "stop"
     route = maps.existing_route_path(maps.ROUTES / name, job["route"])
-    cmd = [str(PYTHON), "-s", "-B", "-u", "-X", "utf8", str(SCRIPTS / "collect_uavdataset.py"),
+    python = collector_python(job["client"]["kind"])
+    cmd = [str(python), "-s", "-B", "-u", "-X", "utf8", str(SCRIPTS / "collect_uavdataset.py"),
            "--route-file", str(route), "--route-digest", job["digest"], "--weather", weather,
            "--run-id", output.name, "--output-root", str(root), "--num-frames", str(frames),
            "--staging-dir", str(staging)]
+    if job["client"]["kind"] == "release":
+        cmd.append("--packaged-client")
     if stop.exists():
         raise Stopped()
     update(stage="启动地图")
@@ -109,8 +162,10 @@ def record(job, root, update, staging, frames=-1):
                 match = re.search(r"\bdistance=([\d.]+)/[\d.]+m", line)
                 if match:
                     update(stage="采集中", distance=float(match[1]))
-                elif line.startswith("CARLA 地图已匹配路线"):
+                elif line.startswith(("CARLA 地图已匹配路线", "CARLA 地图加载完成")):
                     update(actual_map=line.split("：")[-1])
+                elif "正在自动加载路线地图" in line:
+                    update(stage="切换到路线地图")
                 elif line.startswith("Traffic warmup:"):
                     update(stage="车流预热")
                 elif line.startswith("Traffic warmup complete"):
@@ -152,27 +207,37 @@ def record(job, root, update, staging, frames=-1):
     return output
 
 
-def custom_level(item):
-    # Only launch levels backed by the shared source assets, never an arbitrary XODR.
+def custom_level(item, content):
+    # Resolve junctions relative to the selected installation's map directory.
     source = Path(item["path"]).resolve()
     folder = source.parent
     if folder.name.lower() == "opendrive":
         folder = folder.parent
     level = (folder / (source.stem + ".umap")).resolve()
-    content = maps.DEFAULT.resolve()
-    if not level.is_relative_to(content / "Goghy/Maps") or not level.is_file():
-        raise ValueError("请将同名源码关卡和路网放在共享的 Goghy/Maps 目录下")
-    package = level.relative_to(content).with_suffix("").as_posix()
+    custom = (content / "Goghy/Maps").resolve()
+    if not level.is_relative_to(custom) or not level.is_file():
+        raise ValueError("所选客户端的 Goghy/Maps 中缺少同名关卡或路网")
+    package = "Goghy/Maps/" + level.relative_to(custom).with_suffix("").as_posix()
     if not re.fullmatch(r"Goghy/Maps/(?:\w+/)*\w+", package) or source.stem.endswith("_Opt"):
-        raise ValueError("关卡名称或路径不符合源码启动要求")
+        raise ValueError("关卡名称或路径不符合启动要求")
     if source.stem == "TestMap" and package != "Goghy/Maps/TestMap/TestMap":
         raise ValueError("TestMap 需使用已验证出生点的原关卡")
     return package
 
 
-def catalog():
+def catalog(client):
     seen = set()
-    for custom, source in enumerate(maps.initial_sources()):
+    layout = "WindowsNoEditor" if client["kind"] == "release" else "Unreal"
+    content = Path(client["root"]) / layout / "CarlaUE4/Content"
+    custom_maps = content / "Goghy/Maps"
+    try:
+        official = maps.catalog(str(content))
+    except ValueError:
+        official = None
+    extra = maps.catalog(str(custom_maps), True) if next(custom_maps.rglob("*.xodr"), None) else None
+    if not official and not extra:
+        raise ValueError("所选客户端没有可录制的地图，请检查 Content 目录")
+    for custom, source in enumerate((official, extra)):
         if not source:
             continue
         for item in source["maps"]:
@@ -187,9 +252,11 @@ def catalog():
             level = None
             if custom:
                 try:
-                    level = custom_level(item)
+                    level = custom_level(item, content)
                 except (OSError, ValueError) as exc:
                     error = str(exc)
+            elif not (content / "Carla/Maps" / (name + ".umap")).is_file():
+                error = "所选客户端缺少对应关卡"
             if folder.resolve() != folder or any(p.resolve() != p for p in parents.values()):
                 error = "请检查路线或保存目录的链接"
             if not error:
@@ -220,10 +287,13 @@ class Recorder:
         self.cancel_all = False
         self.map_cache = None
 
-    def status(self):
+    def status(self, client=None):
         with self.lock:
+            jobs = self.jobs
+            if client and not self.running and jobs and jobs[0]["client"] != client:
+                jobs = []
             return dict(running=self.running, cancelling=self.cancel_all and self.running,
-                        jobs=[job.copy() for job in self.jobs])
+                        jobs=[job.copy() for job in jobs])
 
     def simulator_status(self, probe=True):
         info = inspect_simulator()
@@ -268,16 +338,15 @@ class Recorder:
         return dict(state=state, pid=pid, map=name, ports=info["ports"], collectors=info["collectors"],
                     busy=bool(pid or info["ports"] or info["collectors"]))
 
-    def start(self, requests, weathers):
+    def start(self, requests, weathers, options):
         if not isinstance(requests, list) or not requests:
             raise ValueError("请选择地图")
         if not isinstance(weathers, list) or not weathers or any(w not in WEATHERS for w in weathers):
             raise ValueError("请选择有效天气")
-        if not PYTHON.is_file():
-            raise ValueError("未找到源码版 carlaairbuild 环境，请使用该环境启动网页")
+        client = client_config(options)
         selected = {r["name"]: r for r in requests}
         jobs = []
-        for item in catalog():
+        for item in catalog(client):
             name = item["name"]
             if name not in selected:
                 continue
@@ -292,7 +361,7 @@ class Recorder:
                 if weather not in weathers:
                     continue
                 scene(DATASET, name, weather, number)
-                jobs.append(dict(id=uuid4().hex, name=name, level=item["level"], weather=weather,
+                jobs.append(dict(id=uuid4().hex, name=name, level=item["level"], weather=weather, client=client,
                                  number=number, route=route["key"], digest=route["digest"],
                                  distance=0, length=route["length"], state="queued", stage="等待录制"))
         if selected or len(jobs) != len(requests)*len(weathers):

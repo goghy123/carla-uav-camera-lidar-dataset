@@ -3492,7 +3492,8 @@ def main(route_file_override=None, options=None, load_batch_maps=False):
             raise ValueError("排队期间路线已修改，请刷新后重新录制")
     config = load_config(route_file, options.cruise_speed_mps, route_bytes)
     if route_bytes is not None:
-        config["simulation"]["auto_load_route_map"] = False
+        # UE4 Shipping can ignore the startup map. Switch before creating actors.
+        config["simulation"]["auto_load_route_map"] = getattr(options, "packaged_client", False)
     if load_batch_maps:
         config["simulation"]["auto_load_route_map"] = True
     flight_cfg = config["carlaair"]

@@ -62,10 +62,30 @@ class CarlaAirFlight:
     def state(self):
         return self.client.getMultirotorState(vehicle_name=self.vehicle_name)
 
+    def wait_for_ground(self):
+        # After load_world the new drone can still be falling onto its spawn surface.
+        # Advance the synchronous world without taking control or commanding a landing.
+        stable_ticks = 0
+        limit = math.ceil(5.0 / self.dt)
+        for tick in range(limit + 1):
+            state = self.state()
+            speed = state.kinematics_estimated.linear_velocity.get_length()
+            landed = state.landed_state == self.airsim.LandedState.Landed
+            if landed and speed <= 0.05:
+                stable_ticks += 1
+                if stable_ticks > math.ceil(0.2 / self.dt):
+                    return state
+            else:
+                stable_ticks = 0
+            if tick < limit:
+                self.transit_tick()
+        raise RuntimeError(
+            f"等待无人机落稳超时（5 个仿真秒，落地状态={state.landed_state}，速度={speed:.2f} m/s），"
+            "未接管飞控，请检查地图出生点。"
+        )
+
     def takeoff_to_hover(self, reference):
-        state = self.state()
-        if state.landed_state != self.airsim.LandedState.Landed:
-            raise RuntimeError("Start CarlaAir recording with the drone on the ground")
+        state = self.wait_for_ground()
         spawn = xyz(self.actor.get_location())
         self.ned_offset = ned_xyz(state.kinematics_estimated.position) - spawn * self.ned_sign
         self.client.enableApiControl(True, vehicle_name=self.vehicle_name)

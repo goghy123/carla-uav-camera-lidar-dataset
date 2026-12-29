@@ -51,7 +51,7 @@ weather:
 recording:
   # fps 同时控制模拟器步长、相机、LiDAR 和数据集采样频率。
   # num_frames 大于 0 时录制指定帧数，-1 时一直录到路线终点。
-  fps: 10
+  fps: 20
   num_frames: -1
 
 
@@ -126,7 +126,7 @@ sensors:
 
     channels: 128
     range: 120.0
-    points_per_second: 600000
+    points_per_second: 1200000
 
     horizontal_fov: 360.0
 

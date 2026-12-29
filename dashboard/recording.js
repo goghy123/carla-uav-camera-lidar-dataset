@@ -11,6 +11,54 @@
   const suggested=()=>pad(Math.max(1,...cards.map(c=>next(c.item))));
   const valid=s=>/^\d{1,9}$/.test(s) && Number(s)>0;
   const api=async (action,data={})=>(await post("/record/"+action,data)).json();
+  const kind=$("clientKind"), root=$("clientRoot"), engine=$("engineRoot");
+  let defaults, paths={}, loaded=false;
+  function client() {
+    const options={kind:kind.value,root:root.value.trim()};
+    if(kind.value==="source") options.engine=engine.value.trim();
+    return options;
+  }
+  function showClient(options) {
+    kind.value=options.kind;
+    $("engineRow").hidden=kind.value!=="source";
+    root.value=root.title=options.root;
+    engine.value=engine.title=options.engine||"";
+    paths[kind.value]=client();
+  }
+  kind.onchange=()=>{
+    showClient(paths[kind.value] || {...defaults[kind.value],kind:kind.value});
+    refresh();
+  };
+  $("resetClient").onclick=()=>{
+    showClient({...defaults[kind.value],kind:kind.value});
+    refresh();
+  };
+  for(const input of [root,engine]) {
+    input.oninput=()=>{
+      input.title=input.value;
+      paths[kind.value]=client();
+      loaded=false;
+      status.textContent="路径已修改，按回车或点击「刷新地图」检查客户端。";
+      render();
+    };
+    input.onkeydown=e=>{if(e.key==="Enter") refresh();};
+  }
+  async function browse(input,type) {
+    if(locked) return;
+    locked=true;
+    render();
+    let path;
+    try {
+      path=await (await post("/choose",{kind:type,directory:input.value})).json();
+    } catch(e) {status.textContent=e.message;}
+    finally {locked=false;}
+    if(!path) return render();
+    input.value=path;
+    input.oninput();
+    await refresh();
+  }
+  $("browseClient").onclick=()=>browse(root,"client");
+  $("browseEngine").onclick=()=>browse(engine,"engine");
   const labels={queued:"等待中",active:"录制中",done:"录制完成",stopped:"已停止",
     cancelled:"已取消",skipped:"未启动",failed:"录制失败"};
 
@@ -107,7 +155,7 @@
       number.disabled=locked;
       number.setAttribute("aria-invalid",invalid || (conflict && !locked));
       card.dataset.state=running?"active":done?"done":"";
-      button.disabled=locked || external || !!error || done;
+      button.disabled=locked || !loaded || external || !!error || done;
       button.textContent=running?(running.stopping?"停止中":"录制中"):done?"录制完成":job?.state==="queued"?"等待中":"录制";
       button.setAttribute("aria-label",item.name+" "+button.textContent);
       c.message.classList.toggle("recordError",!!error || !!failed);
@@ -131,7 +179,8 @@
     $("suggestNumber").hidden=ids.size<=1 || locked || !chosen.length;
     $("suggestNumber").textContent="统一使用 "+suggested();
     $("reloadMaps").disabled=locked;
-    $("recordAll").disabled=locked || external || !chosen.length || !selected || blocked;
+    $("clientSettings").disabled=locked || !defaults;
+    $("recordAll").disabled=locked || !loaded || external || !chosen.length || !selected || blocked;
     $("recordAll").textContent=locked?"处理中…":selected?"一键录制（"+selected*chosen.length+" 项）":"一键录制";
   }
   all.onchange=()=>{
@@ -172,6 +221,7 @@
     locked=running;
     queue=data;
     if (restore && running) {
+      showClient(jobs[0].client);
       for (const b of weatherBoxes) b.checked=jobs.some(j=>j.weather===b.value);
     }
     for (const c of cards) {
@@ -242,19 +292,29 @@
   async function refresh(reset=false) {
     if (locked) return;
     locked=loading=true;
+    loaded=false;
     revision++;
     clearTimeout(timer);
     status.textContent="正在检索地图…";
     inspect();
     render();
     try {
+      if(!defaults) {
+        const data=await api("clients");
+        defaults=data.defaults;
+        showClient(data.active || {...defaults.release,kind:"release"});
+      }
       const previous=reset?[]:cards;
+      queue=null;
       cards=[];
       $("mapCards").replaceChildren();
       $("mapChecks").replaceChildren();
-      for await (const item of events("/record/catalog",{})) {
+      for await (const item of events("/record/catalog",{client:client()})) {
         if (item.type==="error") throw Error(item.error);
-        if (item.jobs) return sync(item,true);
+        if (item.jobs) {
+          loaded=true;
+          return sync(item,true);
+        }
         cards.push(create(item,previous.find(c=>c.item.name===item.name)));
         status.textContent="已读取 "+cards.length+" 张地图…";
         render();
@@ -264,14 +324,14 @@
     finally {loading=false;}
   }
   async function start(list) {
-    if (locked || external || !list.length) return;
+    if (locked || !loaded || external || !list.length) return;
     const jobs=list.map(({item,route,number})=>({name:item.name,number:Number(number.value),
       route:route.value,digest:item.routes.find(r=>r.key===route.value).digest}));
     revision++;
     locked=true;
     status.textContent="正在检查模拟器、路线与保存编号…";
     render();
-    try { sync(await api("start",{jobs,weathers:weather()})); }
+    try { sync(await api("start",{jobs,weathers:weather(),client:client()})); }
     catch(e) { locked=false; status.textContent=e.message; render(); }
   }
   async function stop(allJobs) {

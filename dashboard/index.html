@@ -56,6 +56,23 @@
     <h1>数据集录制</h1>
     <button id="reloadMaps">刷新地图</button>
   </div>
+  <fieldset id="clientSettings" disabled>
+    <legend>录制客户端</legend>
+    <div class="clientRow">
+      <select id="clientKind" aria-label="客户端版本">
+        <option value="release">预编译版</option>
+        <option value="source">源码编译版</option>
+      </select>
+      <input id="clientRoot" aria-label="CarlaAir 安装目录" placeholder="CarlaAir 安装根目录" autocomplete="off" spellcheck="false">
+      <button id="browseClient" aria-label="浏览 CarlaAir 安装目录">浏览…</button>
+      <button id="resetClient">恢复默认</button>
+    </div>
+    <div class="clientRow" id="engineRow" hidden>
+      <label for="engineRoot">UE4 引擎</label>
+      <input id="engineRoot" placeholder="UE4 引擎根目录" autocomplete="off" spellcheck="false">
+      <button id="browseEngine" aria-label="浏览 UE4 引擎目录">浏览…</button>
+    </div>
+  </fieldset>
   <div id="liveBar">
     <div><strong id="simulatorState" role="status">正在检测模拟器…</strong>
     <p id="recordStatus" role="status"></p></div>

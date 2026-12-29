@@ -5,6 +5,9 @@ param(
     [string]$CustomLevel,
     [switch]$Managed,
     [string]$StopFile,
+    [string]$ReleaseRoot,
+    [string]$SourceRoot,
+    [string]$EngineRoot,
     [switch]$Status
 )
 
@@ -57,9 +60,19 @@ public static extern bool PostMessage(System.IntPtr window, uint message, System
 }
 
 $root = (Get-Item -LiteralPath $PSScriptRoot).Parent.Parent.FullName
-$editor = Join-Path $root 'UE426\Engine\Binaries\Win64\UE4Editor.exe'
-$source = Join-Path $root 'CarlaAir'
-$project = Join-Path $source 'Unreal\CarlaUE4'
+$defaultSource = Join-Path $root 'CarlaAir'
+if ($ReleaseRoot) {
+    $source = $ReleaseRoot
+    $working = Join-Path $source 'WindowsNoEditor'
+    $project = Join-Path $working 'CarlaUE4'
+    $binary = Join-Path $project 'Binaries\Win64\CarlaUE4-Win64-Shipping.exe'
+} else {
+    $source = if ($SourceRoot) { $SourceRoot } else { $defaultSource }
+    if (!$EngineRoot) { $EngineRoot = Join-Path $root 'UE426' }
+    $binary = Join-Path $EngineRoot 'Engine\Binaries\Win64\UE4Editor.exe'
+    $project = Join-Path $source 'Unreal\CarlaUE4'
+    $working = $project
+}
 $level = if ($CustomLevel) {
     if (($CustomLevel -split '/')[-1] -cne $Map -or $Map -match '^(Town0[1-7]|Town10HD)$') {
         throw 'Custom level does not match the selected map.'
@@ -78,17 +91,22 @@ if (Get-Process -Name UE4Editor*,CarlaUE4*,AutomationTool* -ErrorAction Silently
 if (Get-CarlaPorts) {
     throw 'CARLA or AirSim port already in use.'
 }
-foreach ($rel in 'Carla\Maps','Carla\Static','Goghy') {
-    $link = Get-Item -LiteralPath "$project\Content\$rel"
-    if ($link.LinkType -ne 'Junction' -or $link.Target -ne "$root\Carla916\Unreal\CarlaUE4\Content\$rel") {
-        throw "Unexpected shared asset path: $rel"
+if (!$ReleaseRoot -and $source -eq $defaultSource) {
+    foreach ($rel in 'Carla\Maps','Carla\Static','Goghy') {
+        $link = Get-Item -LiteralPath "$project\Content\$rel"
+        if ($link.LinkType -ne 'Junction' -or $link.Target -ne "$root\Carla916\Unreal\CarlaUE4\Content\$rel") {
+            throw "Unexpected shared asset path: $rel"
+        }
     }
 }
-foreach ($file in $editor,"$project\CarlaUE4.uproject","$project\Content\$level.umap",
-                  "$project\Plugins\AirSim\Binaries\Win64\UE4Editor-AirSim.dll") {
+$settings = Join-Path $source 'AirSimConfig\settings.json'
+$required = @($binary, $settings, "$project\Content\$level.umap")
+if (!$ReleaseRoot) {
+    $required += @("$project\CarlaUE4.uproject","$project\Plugins\AirSim\Binaries\Win64\UE4Editor-AirSim.dll")
+}
+foreach ($file in $required) {
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file" }
 }
-$settings = Join-Path $source 'AirSimConfig\settings.json'
 if ($Map -eq 'TestMap') {
     # The road at the world origin is above the default player start.
     $config = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
@@ -96,19 +114,24 @@ if ($Map -eq 'TestMap') {
     $settings = "$project\Saved\TestMap-$([guid]::NewGuid()).json"
     [IO.File]::WriteAllText($settings, ($config | ConvertTo-Json -Depth 20))
 }
-$log = "$project\Saved\Logs\source-$Map-$(Get-Date -Format yyyyMMdd-HHmmss).log"
+$kind = if ($ReleaseRoot) { 'release' } else { 'source' }
+$log = "$project\Saved\Logs\$kind-$Map-$(Get-Date -Format yyyyMMdd-HHmmss).log"
 # SimWorldGameMode parses the entire remainder of the command line as the settings path.
-$arguments = @("`"$project\CarlaUE4.uproject`"", "/Game/$level", '-game', '-windowed',
-               '-ResX=960', '-ResY=540', '-quality-level=Epic', '-carla-rpc-port=2000',
-               '-unattended', '-nosplash', '-nosound', '-NoSourceControl', '-NoHotReloadFromIDE',
-               '-NoAutoSave', '-NoLiveCoding', '-SkipCompile', '-DisableFrameTraceCapture',
-               "-abslog=`"$log`"")
-if ($Managed) {
+$arguments = if ($ReleaseRoot) {
+    @($Map, '-TexturePoolSize=2048')
+} else {
+    @("`"$project\CarlaUE4.uproject`"", "/Game/$level", '-game', '-NoSourceControl', '-NoHotReloadFromIDE',
+      '-NoAutoSave', '-NoLiveCoding', '-SkipCompile', '-DisableFrameTraceCapture')
+}
+$arguments += @('-windowed', '-ResX=960', '-ResY=540', '-quality-level=Epic', '-carla-rpc-port=2000',
+                '-unattended', '-nosplash', '-nosound', "-abslog=`"$log`"")
+if ($Managed) { $arguments += '-CarlaDashboard' }
+if ($Managed -and !$ReleaseRoot) {
     # Avoid a UE4.26 render-thread crash rebuilding distance fields during sensor startup.
-    $arguments += @('-CarlaDashboard', '-ini:Engine:[/Script/Engine.RendererSettings]:r.GenerateMeshDistanceFields=False')
+    $arguments += '-ini:Engine:[/Script/Engine.RendererSettings]:r.GenerateMeshDistanceFields=False'
 }
 $arguments += @('--settings', "`"$settings`"")
-$process = Start-Process -FilePath $editor -WorkingDirectory $project -ArgumentList $arguments -PassThru -WindowStyle Normal
+$process = Start-Process -FilePath $binary -WorkingDirectory $working -ArgumentList $arguments -PassThru -WindowStyle Normal
 Write-Output "PID $($process.Id)  $log"
 if ($Managed) {
     # Only the instance launched here may be closed by this job.
@@ -130,8 +153,13 @@ if ($Managed) {
         [void][Console]::ReadLine()
     } finally {
         $process.Refresh()
-        if (!$process.HasExited -and !($process.CloseMainWindow() -or (Close-CarlaWindow $process))) {
+        if (!$process.HasExited -and !($process.CloseMainWindow() -or (Close-CarlaWindow $process)) -and !$ReleaseRoot) {
             throw "Close the simulation window manually (PID $($process.Id))."
+        }
+        # Shipping can lose its window but keep both RPC servers alive after load_world.
+        # Use only the process object returned by our own Start-Process, never a name lookup.
+        if ($ReleaseRoot -and !$process.WaitForExit(15000)) {
+            if (!$process.HasExited) { $process.Kill() }
         }
         if (!$process.WaitForExit(60000)) { throw "Simulator did not exit (PID $($process.Id))." }
         $deadline = (Get-Date).AddSeconds(15)

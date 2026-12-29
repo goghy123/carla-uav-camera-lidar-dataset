@@ -100,14 +100,19 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= limit_mb * 1024 * 1024:
                 raise ValueError("请求长度无效")
             data = json.loads(self.rfile.read(length))
-            if self.path == "/record/catalog":
+            if self.path == "/record/clients":
+                state = self.server.recorder.status()
+                active = state["jobs"][0]["client"] if state["running"] else None
+                self.reply(encode(dict(defaults=recording.CLIENTS, active=active)))
+            elif self.path == "/record/catalog":
+                client = recording.client_config(data["client"])
                 streaming = True
-                self.stream(recording.catalog())
-                self.wfile.write(encode(self.server.recorder.status()) + b"\n")
+                self.stream(recording.catalog(client))
+                self.wfile.write(encode(self.server.recorder.status(client)) + b"\n")
             elif self.path == "/record/status":
                 self.reply(encode(self.server.recorder.status()))
             elif self.path == "/record/start":
-                self.reply(encode(self.server.recorder.start(data["jobs"], data["weathers"])))
+                self.reply(encode(self.server.recorder.start(data["jobs"], data["weathers"], data["client"])))
             elif self.path == "/record/stop":
                 self.reply(encode(self.server.recorder.stop(data["id"], data.get("all") is True)))
             elif self.path == "/record/simulator":
@@ -131,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(encode(imagery.state(data["id"], data.get("start", False))))
             elif self.path == "/choose":
                 kind = data.get("kind", "dataset")
-                if kind not in ("dataset", "content", "folder", "map", "routes"):
+                if kind not in ("dataset", "content", "folder", "map", "routes", "client", "engine"):
                     raise ValueError("未知路径类型")
                 proc = subprocess.run([sys.executable, "-B", str(HERE / "app.py"), "--pick",
                                        "--kind", kind, "--", str(data.get("directory", ""))], capture_output=True, check=True)
@@ -223,7 +228,8 @@ def main():
             selected, _ = QFileDialog.getOpenFileName(None, "选择自定义地图", directory,
                                                       "CARLA 地图 (*.xodr *.umap)")
         else:
-            title = {"content": "选择 CARLA Content 目录", "folder": "选择地图目录", "routes": "选择路线目录"}.get(
+            title = {"content": "选择 CARLA Content 目录", "folder": "选择地图目录", "routes": "选择路线目录",
+                     "client": "选择 CarlaAir 安装根目录", "engine": "选择 UE4 引擎根目录"}.get(
                 args.kind, "选择数据集或航次目录")
             selected = QFileDialog.getExistingDirectory(None, title, directory)
         print(json.dumps(selected))

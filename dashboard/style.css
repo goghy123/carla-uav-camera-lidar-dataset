@@ -45,6 +45,19 @@ main { padding-bottom: 48px; }
 .recordHead h1 { font-size:26px; }
 .recordDetail,#recordStatus,.recordFields label { color:var(--muted); font-size:14px; }
 .recordHead button { margin-left:auto; }
+#clientSettings { padding:10px 14px 14px; margin-bottom:14px; border:1px solid #d4cbb1; border-radius:12px; background:#fff9e9; }
+#clientSettings legend { padding:0 6px; margin:0; }
+.clientRow { display:grid; grid-template-columns:138px minmax(0,1fr) auto 88px; align-items:center; gap:8px; }
+.clientRow + .clientRow { margin-top:8px; }
+#clientSettings :is(button,input,select) { font-size:14px; padding:5px 9px; min-height:36px; border-radius:6px; }
+#clientSettings input { font-family:var(--mono); }
+.clientRow label { padding-left:10px; font-size:14px; }
+@media(max-width:680px) {
+  .clientRow { grid-template-columns:minmax(0,1fr) auto; }
+  #resetClient { grid-area:1/2; }
+  .clientRow input { grid-row:2; }
+  #engineRow label { grid-column:1/-1; padding:0; }
+}
 .recordLayout { display:grid; grid-template-columns:220px minmax(0,1fr); align-items:start; gap:18px; }
 .recordLayout aside,#mapCards article { background:#fff9e9; border:1px solid #d4cbb1; border-radius:14px; padding:16px; min-width:0; }
 .recordLayout aside { position:sticky; top:12px; max-height:calc(100dvh - 24px); overflow:auto; }
